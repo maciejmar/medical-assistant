@@ -65,19 +65,57 @@ export interface SubscriptionPayment {
   confirmed_at: string | null;
 }
 
-export interface MySubscription {
-  price: { net_pln: number; vat_rate: number; vat_pln: number; gross_pln: number };
-  paid_until: string | null;
+/** Miesiąc rozliczeniowy: dni od–do (włącznie, RRRR-MM-DD) i termin wpłaty. */
+export interface SubscriptionPeriod {
+  index: number;
+  start: string;
+  end: string;
+  due_date: string;
+  status: 'paid' | 'overdue' | 'due' | 'upcoming' | 'exempt';
+}
+
+/** Stan abonamentu liczony od daty podpisania umowy. */
+export interface SubscriptionState {
+  contract_date: string;
+  /** Termin pierwszej wpłaty ustawiony przez administratora (null = domyślny: dzień po końcu miesiąca). */
+  first_due_date: string | null;
+  exempt: boolean;
   active: boolean;
+  paid_through: string | null;
+  current_period: SubscriptionPeriod | null;
+  next_unpaid: SubscriptionPeriod;
+  /** Nieopłacone miesiące, których termin wpłaty już minął. */
+  overdue_months: number;
+  overdue_since: string | null;
+  overdue_pln: number;
+  /** Od najnowszego (z kolejnym miesiącem). */
+  schedule: SubscriptionPeriod[];
+}
+
+export interface MySubscription extends SubscriptionState {
+  price: { net_pln: number; vat_rate: number; vat_pln: number; gross_pln: number };
   payments: SubscriptionPayment[];
   payment: PaymentDetails;
 }
 
-export interface UserSubscriptionStatus {
+/** Abonament lekarza w panelu admina: harmonogram, zaległość i historia wpłat. */
+export interface SubscriptionAccount extends SubscriptionState {
   user_id: number;
-  paid_until: string | null;
-  active: boolean;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  note: string;
+  total_paid_pln: number;
+  payments: SubscriptionPayment[];
 }
+
+export const PERIOD_STATUS: Record<SubscriptionPeriod['status'], { label: string; css: string }> = {
+  paid: { label: 'Opłacony', css: 'bg-emerald-100 text-emerald-800' },
+  overdue: { label: 'Zaległy', css: 'bg-red-100 text-red-700' },
+  due: { label: 'Do zapłaty', css: 'bg-amber-100 text-amber-800' },
+  upcoming: { label: 'Nadchodzący', css: 'bg-slate-100 text-slate-600' },
+  exempt: { label: 'Zwolniony', css: 'bg-slate-100 text-slate-600' },
+};
 
 export interface UserCredits {
   user_id: number;
@@ -91,6 +129,14 @@ const PLN = new Intl.NumberFormat('pl-PL', { style: 'currency', currency: 'PLN',
 
 export function formatPln(value: number): string {
   return PLN.format(value);
+}
+
+/** „1 miesiąc”, „3 miesiące”, „5 miesięcy”. */
+export function monthsLabel(n: number): string {
+  const last = n % 10;
+  const lastTwo = n % 100;
+  const word = n === 1 ? 'miesiąc' : last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14) ? 'miesiące' : 'miesięcy';
+  return `${n} ${word}`;
 }
 
 /** Odmiana: 1 kredyt, 2–4 kredyty (bez 12–14), pozostałe – kredytów. */
@@ -190,8 +236,15 @@ export class BillingService {
     return this.http.get<SubscriptionPayment[]>('/api/admin/billing/subscriptions', { params: { status_filter: status ?? '' } });
   }
 
-  usersSubscriptions(): Observable<UserSubscriptionStatus[]> {
-    return this.http.get<UserSubscriptionStatus[]>('/api/admin/billing/subscriptions/users');
+  subscriptionAccounts(): Observable<SubscriptionAccount[]> {
+    return this.http.get<SubscriptionAccount[]>('/api/admin/billing/subscriptions/accounts');
+  }
+
+  updateSubscriptionAccount(
+    userId: number,
+    patch: { contract_date?: string; first_due_date?: string | null; exempt?: boolean; note?: string },
+  ): Observable<SubscriptionAccount> {
+    return this.http.patch<SubscriptionAccount>(`/api/admin/billing/subscriptions/accounts/${userId}`, patch);
   }
 
   confirmSubscriptionPayment(id: number): Observable<SubscriptionPayment> {

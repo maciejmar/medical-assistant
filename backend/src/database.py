@@ -356,10 +356,26 @@ class PaymentSession(SQLModel, table=True):
     completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
+class SubscriptionAccount(SQLModel, table=True):
+    """Umowa abonamentowa lekarza: data podpisania (wyznacza miesiące rozliczeniowe i terminy),
+    opcjonalny termin pierwszej wpłaty ustawiony przez administratora, zwolnienie z opłat.
+    Brak wiersza = późniejsza z SUBSCRIPTION_BILLING_START i daty założenia konta."""
+
+    __tablename__ = "subscription_contracts"
+
+    user_id: int = Field(sa_column=Column(Integer, ForeignKey("users.id"), primary_key=True))
+    contract_date: date
+    first_due_date: date | None = Field(default=None)
+    exempt: bool = Field(default=False)
+    note: str = Field(default="", max_length=300)
+    updated_at: datetime = _ts()
+
+
 class SubscriptionPayment(SQLModel, table=True):
     """Opłata abonamentowa (miesięczna, netto + VAT) – niezależna od kredytów LLM.
     `pending` → `confirmed` (online: webhook Stripe; przelew: administrator) przedłuża dostęp
-    o miesiąc od końca ostatniego opłaconego okresu (albo od chwili potwierdzenia, gdy wygasł);
+    pokrywa kolejny nieopłacony miesiąc rozliczeniowy umowy (period_start / period_end – dni
+    włącznie, północ UTC), więc zaległe miesiące spłacane są od najstarszego;
     `rejected` / `cancelled` – bez skutku. Sesja Stripe zapisana w wierszu (rozliczana raz)."""
 
     __tablename__ = "subscription_payments"

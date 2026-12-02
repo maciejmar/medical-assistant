@@ -8,6 +8,7 @@ import { BaseChartDirective } from 'ng2-charts';
 import { AdminService } from '../../core/admin.service';
 import { AuthService } from '../../core/auth.service';
 import { BillingAdminComponent } from './billing-admin.component';
+import { SubscriptionsAdminComponent } from './subscriptions-admin.component';
 import { InterviewTemplateComponent } from './interview-template.component';
 import {
   LEGEND,
@@ -26,7 +27,7 @@ import { ROLE_LABELS, Role, SystemStats, UsageReport, User } from '../../shared/
 @Component({
   selector: 'app-admin-panel',
   standalone: true,
-  imports: [BaseChartDirective, BillingAdminComponent, DecimalPipe, InterviewTemplateComponent, ReactiveFormsModule, RouterLink],
+  imports: [BaseChartDirective, BillingAdminComponent, SubscriptionsAdminComponent, DecimalPipe, InterviewTemplateComponent, ReactiveFormsModule, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -196,6 +197,8 @@ import { ROLE_LABELS, Role, SystemStats, UsageReport, User } from '../../shared/
         </table>
       </div>
     </section>
+
+    <app-subscriptions-admin />
 
     <app-billing-admin />
 

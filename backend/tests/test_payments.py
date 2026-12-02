@@ -167,7 +167,7 @@ async def test_subscription_price_and_online_payment_extends_month(client, strip
         "vat_pln": 115.0,
         "gross_pln": 615.0,
     }
-    assert sub["active"] is False and sub["paid_until"] is None
+    assert sub["active"] is False and sub["paid_through"] is None
 
     started = await client.post("/api/billing/subscription/checkout", headers=doctor)
     assert started.status_code == 201, started.text
@@ -180,15 +180,18 @@ async def test_subscription_price_and_online_payment_extends_month(client, strip
     assert (await _webhook(client, _completed(session))).status_code == 200
     assert (await _webhook(client, _completed(session))).status_code == 200  # ponowienie
     sub = (await client.get("/api/billing/subscription", headers=doctor)).json()
-    assert sub["active"] is True
+    assert sub["active"] is True, "bieżący miesiąc rozliczeniowy opłacony"
     first = sub["payments"][0]
-    assert first["status"] == "confirmed" and sub["paid_until"].startswith(first["period_end"][:19])
+    assert first["status"] == "confirmed" and first["period_end"][:10] == sub["paid_through"]
 
     # Kolejna wpłata przedłuża od końca opłaconego okresu, a kredyty pozostają nietknięte.
     await client.post("/api/billing/subscription/checkout", headers=doctor)
     await _webhook(client, _completed(stripe["sessions"]["cs_test_2"]))
     sub2 = (await client.get("/api/billing/subscription", headers=doctor)).json()
-    assert sub2["payments"][0]["period_start"] == first["period_end"]
+    from datetime import date, timedelta
+
+    next_start = date.fromisoformat(first["period_end"][:10]) + timedelta(days=1)
+    assert sub2["payments"][0]["period_start"][:10] == next_start.isoformat()
     me = (await client.get("/api/billing/me", headers=doctor)).json()
     assert me["status"]["available_pln"] == 5.0 and me["topups"] == []
 
@@ -208,6 +211,81 @@ async def test_subscription_transfer_confirmed_by_admin(client, make_headers):
         f"/api/admin/billing/subscriptions/{ordered.json()['id']}/confirm", headers=admin
     )
     assert done.status_code == 200 and done.json()["status"] == "confirmed"
-    users = (await client.get("/api/admin/billing/subscriptions/users", headers=admin)).json()
-    assert any(u["active"] for u in users)
+    accounts = (await client.get("/api/admin/billing/subscriptions/accounts", headers=admin)).json()
+    assert [a["email"] for a in accounts] == ["doc@example.com"], "tylko lekarze, bez adminów"
+    assert accounts[0]["active"] and accounts[0]["total_paid_pln"] == 615.0
+    assert [p["status"] for p in accounts[0]["payments"]] == ["confirmed"]
     assert (await client.get("/api/billing/subscription", headers=doctor)).json()["active"]
+
+
+def test_billing_month_and_due_dates_follow_contract_day():
+    from datetime import date
+
+    from src.api.subscription import due_date, period_end, period_start
+
+    # Umowa 1.12 → miesiąc 1.12–31.12, termin 2.01; potem 2.02.
+    assert (period_start(date(2026, 12, 1), 0), period_end(date(2026, 12, 1), 0)) == (
+        date(2026, 12, 1),
+        date(2026, 12, 31),
+    )
+    assert due_date(date(2026, 12, 1), 0) == date(2027, 1, 2)
+    assert due_date(date(2026, 12, 1), 1) == date(2027, 2, 2)
+    # Umowa 10.02 → termin 11. każdego miesiąca.
+    assert [due_date(date(2027, 2, 10), k).day for k in range(12)] == [11] * 12
+    # Umowa 31. dnia → termin zawsze 1. dnia miesiąca (także po lutym i miesiącach 30-dniowych).
+    assert {due_date(date(2026, 12, 31), k).day for k in range(24)} == {1}
+    assert due_date(date(2026, 12, 31), 0) == date(2027, 2, 1)
+    # Termin pierwszej wpłaty ustawiony przez admina – kolejne co miesiąc od niego.
+    assert due_date(date(2026, 12, 1), 0, date(2026, 12, 15)) == date(2026, 12, 15)
+    assert due_date(date(2026, 12, 1), 2, date(2026, 12, 15)) == date(2027, 2, 15)
+
+
+async def test_subscription_arrears_are_paid_oldest_month_first(client, make_headers):
+    from datetime import date, timedelta
+
+    from src.api.subscription import today
+    from src.billing import add_months
+
+    doctor = await _doctor(client)
+    admin = await make_headers("admin@example.com", Role.ADMIN)
+    me = (await client.get("/api/auth/me", headers=doctor)).json()
+    contract = add_months(today(), -3) - timedelta(days=5)
+    url = f"/api/admin/billing/subscriptions/accounts/{me['id']}"
+    patched = await client.patch(url, json={"contract_date": contract.isoformat()}, headers=admin)
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    # Terminy za 3 pełne miesiące minęły; bieżący (4.) – do zapłaty w terminie.
+    assert body["overdue_months"] == 3 and body["overdue_pln"] == 1845.0
+    assert body["overdue_since"] == (add_months(contract, 1) + timedelta(days=1)).isoformat()
+    assert body["current_period"]["index"] == 3 and body["current_period"]["status"] == "due"
+    assert body["schedule"][0]["index"] == 4, "harmonogram od najnowszego, z kolejnym miesiącem"
+
+    ordered = (await client.post("/api/billing/subscription/transfer", headers=doctor)).json()
+    done = await client.post(
+        f"/api/admin/billing/subscriptions/{ordered['id']}/confirm", headers=admin
+    )
+    assert done.json()["period_start"][:10] == contract.isoformat(), "pokrywa najstarszy miesiąc"
+    sub = (await client.get("/api/billing/subscription", headers=doctor)).json()
+    assert sub["overdue_months"] == 2 and sub["active"] is False
+    assert sub["paid_through"] == (add_months(contract, 1) - timedelta(days=1)).isoformat()
+
+    # Zmiana daty umowy przelicza okresy zapisane przy wpłatach.
+    moved = contract + timedelta(days=2)
+    body = (
+        await client.patch(url, json={"contract_date": moved.isoformat()}, headers=admin)
+    ).json()
+    assert body["payments"][0]["period_start"][:10] == moved.isoformat()
+
+    # Termin pierwszej wpłaty w przyszłości → brak zaległości; null przywraca domyślny.
+    later = date.fromisoformat(body["current_period"]["end"]) + timedelta(days=30)
+    body = (
+        await client.patch(url, json={"first_due_date": later.isoformat()}, headers=admin)
+    ).json()
+    assert body["overdue_months"] == 0 and body["first_due_date"] == later.isoformat()
+    body = (await client.patch(url, json={"first_due_date": None}, headers=admin)).json()
+    assert body["first_due_date"] is None and body["overdue_months"] == 2
+
+    await client.post(f"/api/admin/billing/users/{me['id']}/subscription", json={}, headers=admin)
+    body = (await client.patch(url, json={"exempt": True}, headers=admin)).json()
+    assert body["overdue_months"] == 0 and len(body["payments"]) == 2
+    assert body["total_paid_pln"] == 615.0, "przedłużenie ręczne to nie wpłata"

@@ -1,16 +1,28 @@
 """Abonament miesięczny (osobno od kredytów LLM): opłata netto + VAT raz w miesiącu.
 
 Płatność online (Stripe Checkout – BLIK, karta, Przelewy24; ten sam webhook co doładowania)
-albo przelewem tradycyjnym potwierdzanym przez administratora. Każda potwierdzona wpłata
-przedłuża dostęp o jeden miesiąc: od końca ostatniego opłaconego okresu, a gdy ten już minął –
-od chwili potwierdzenia. Na razie abonament jest informacyjny (nie blokuje funkcji aplikacji).
+albo przelewem tradycyjnym potwierdzanym przez administratora.
+
+Harmonogram liczony od daty podpisania umowy (`contract_date`; domyślnie późniejsza
+z SUBSCRIPTION_BILLING_START i daty założenia konta). Miesiąc rozliczeniowy k trwa od
+`umowa + k miesięcy` do dnia przed `umowa + k+1 miesięcy` (rocznica; 31. dnia w krótszym miesiącu
+– ostatni dzień miesiąca). Termin wpłaty za miesiąc mija dzień po jego zakończeniu, czyli
+`umowa + k+1 miesięcy + 1 dzień`: umowa 1.12 → termin 2.01, umowa 10.02 → 11. każdego miesiąca,
+umowa 31. → zawsze 1. dnia miesiąca. Administrator może ustawić inny termin pierwszej wpłaty
+(`first_due_date`) – kolejne terminy co miesiąc od niego.
+
+Wpłaty pokrywają kolejne miesiące po kolei (n-ta potwierdzona wpłata = miesiąc n), więc zaległe
+miesiące spłacane są od najstarszego. Zaległość = nieopłacone miesiące, których termin już minął,
+× aktualna cena brutto. Konto zwolnione (`exempt`) nie ma zaległości. Daty – kalendarz Polski.
+Na razie abonament jest informacyjny (nie blokuje funkcji aplikacji).
 """
 
 import logging
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -19,17 +31,19 @@ from ..auth import CurrentAdmin, CurrentDoctor, SessionDep
 from ..billing import _aware as _aware_dt
 from ..billing import add_months
 from ..config import settings
-from ..database import Role, SubscriptionPayment, User, utcnow
+from ..database import Role, SubscriptionAccount, SubscriptionPayment, User, utcnow
 from ..llm import _in_background
 from .schemas import (
     CheckoutSyncIn,
     ManualSubscriptionIn,
     MySubscriptionOut,
     PaymentDetailsOut,
+    SubscriptionAccountOut,
+    SubscriptionAccountPatch,
     SubscriptionCheckoutOut,
     SubscriptionPaymentOut,
+    SubscriptionPeriodOut,
     SubscriptionPriceOut,
-    UserSubscriptionStatusOut,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,6 +51,9 @@ router = APIRouter(tags=["subscription"])
 
 RETURN_PATH = "/abonament"
 MAX_PENDING_TRANSFERS = 1
+MAX_OVERDUE_MONTHS = 120
+SCHEDULE_LENGTH = 24
+TIMEZONE = ZoneInfo("Europe/Warsaw")
 
 
 def price() -> SubscriptionPriceOut:
@@ -47,33 +64,176 @@ def price() -> SubscriptionPriceOut:
     )
 
 
-def _aware(value: datetime | None) -> datetime | None:
-    return None if value is None else _aware_dt(value)
+def local_date(value: datetime) -> date:
+    return _aware_dt(value).astimezone(TIMEZONE).date()
 
 
-async def paid_until(session: AsyncSession, user_id: int) -> datetime | None:
-    value = (
-        await session.exec(
-            select(func.max(SubscriptionPayment.period_end)).where(
-                SubscriptionPayment.user_id == user_id,
-                SubscriptionPayment.status == "confirmed",
-            )
-        )
-    ).one()
-    return _aware(value)
+def today() -> date:
+    return local_date(utcnow())
+
+
+# --- harmonogram (czyste funkcje na datach) ---------------------------------------------------
+
+
+def period_start(contract: date, k: int) -> date:
+    return add_months(contract, k)
+
+
+def period_end(contract: date, k: int) -> date:
+    """Ostatni dzień miesiąca rozliczeniowego k (włącznie)."""
+    return add_months(contract, k + 1) - timedelta(days=1)
+
+
+def due_date(contract: date, k: int, first_due: date | None = None) -> date:
+    """Termin wpłaty za miesiąc k: dzień po jego zakończeniu albo co miesiąc od terminu admina."""
+    if first_due is not None:
+        return add_months(first_due, k)
+    return add_months(contract, k + 1) + timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class Period:
+    index: int
+    start: date
+    end: date
+    due_date: date
+    status: str  # paid | overdue | due (bieżący, termin nie minął) | upcoming | exempt
+
+
+@dataclass(frozen=True)
+class AccountState:
+    contract_date: date
+    first_due_date: date | None
+    exempt: bool
+    paid_count: int
+    current: Period | None
+    next_unpaid: Period
+    overdue_months: int
+    overdue_since: date | None
+    overdue_pln: float
+    schedule: list[Period]
+
+    @property
+    def paid_through(self) -> date | None:
+        return None if self.paid_count == 0 else period_end(self.contract_date, self.paid_count - 1)
+
+    @property
+    def active(self) -> bool:
+        return self.exempt or (self.current is not None and self.current.status == "paid")
+
+
+def account_state(
+    account: SubscriptionAccount, paid_count: int, on: date | None = None
+) -> AccountState:
+    on = on or today()
+    contract, first_due = account.contract_date, account.first_due_date
+
+    def period(k: int) -> Period:
+        due = due_date(contract, k, first_due)
+        start = period_start(contract, k)
+        if k < paid_count:
+            state = "paid"
+        elif account.exempt:
+            state = "exempt"
+        elif due < on:
+            state = "overdue"
+        elif start <= on:
+            state = "due"
+        else:
+            state = "upcoming"
+        return Period(k, start, period_end(contract, k), due, state)
+
+    current_index = -1
+    while (
+        current_index < MAX_OVERDUE_MONTHS * 2 and period_start(contract, current_index + 1) <= on
+    ):
+        current_index += 1
+    overdue = 0
+    if not account.exempt:
+        while (
+            overdue < MAX_OVERDUE_MONTHS
+            and due_date(contract, paid_count + overdue, first_due) < on
+        ):
+            overdue += 1
+    last = max(current_index + 1, paid_count)
+    schedule = [period(k) for k in range(max(0, last - SCHEDULE_LENGTH + 1), last + 1)]
+    return AccountState(
+        contract_date=contract,
+        first_due_date=first_due,
+        exempt=account.exempt,
+        paid_count=paid_count,
+        current=period(current_index) if current_index >= 0 else None,
+        next_unpaid=period(paid_count),
+        overdue_months=overdue,
+        overdue_since=due_date(contract, paid_count, first_due) if overdue else None,
+        overdue_pln=round(overdue * price().gross_pln, 2),
+        schedule=list(reversed(schedule)),
+    )
+
+
+def _period_out(p: Period | None) -> SubscriptionPeriodOut | None:
+    return None if p is None else SubscriptionPeriodOut.model_validate(p, from_attributes=True)
+
+
+def default_contract_date(user: User) -> date:
+    """Późniejsza z SUBSCRIPTION_BILLING_START i daty założenia konta."""
+    created = local_date(user.created_at)
+    try:
+        configured = date.fromisoformat(settings.subscription_billing_start.strip()[:10])
+    except ValueError:
+        logger.error("Nieprawidłowy SUBSCRIPTION_BILLING_START – liczę od założenia konta")
+        return created
+    return max(created, configured)
+
+
+async def account_for(session: AsyncSession, user: User) -> SubscriptionAccount:
+    row = await session.get(SubscriptionAccount, user.id)
+    if row is not None:
+        return row
+    return SubscriptionAccount(user_id=user.id, contract_date=default_contract_date(user))  # type: ignore[arg-type]
+
+
+async def _confirmed(session: AsyncSession, user_id: int) -> list[SubscriptionPayment]:
+    """Potwierdzone wpłaty w kolejności pokrywania miesięcy."""
+    rows = await session.exec(
+        select(SubscriptionPayment)
+        .where(SubscriptionPayment.user_id == user_id, SubscriptionPayment.status == "confirmed")
+        .order_by(col(SubscriptionPayment.confirmed_at), col(SubscriptionPayment.id))
+    )
+    return list(rows.all())
+
+
+def _midnight(value: date) -> datetime:
+    return datetime.combine(value, time(), tzinfo=UTC)
+
+
+def _assign(payment: SubscriptionPayment, account: SubscriptionAccount, k: int) -> None:
+    payment.period_start = _midnight(period_start(account.contract_date, k))
+    payment.period_end = _midnight(period_end(account.contract_date, k))
+
+
+async def _renumber(session: AsyncSession, user: User) -> None:
+    """Po zmianie daty umowy – przelicza okresy zapisane przy potwierdzonych wpłatach."""
+    account = await account_for(session, user)
+    for k, payment in enumerate(await _confirmed(session, user.id)):  # type: ignore[arg-type]
+        _assign(payment, account, k)
+        session.add(payment)
+
+
+async def _state(session: AsyncSession, user: User) -> AccountState:
+    paid = len(await _confirmed(session, user.id))  # type: ignore[arg-type]
+    return account_state(await account_for(session, user), paid)
 
 
 async def _confirm(
     session: AsyncSession, payment: SubscriptionPayment, admin_id: int | None = None
 ) -> None:
-    """Ustawia okres opłacony wpłatą (miesiąc) i status `confirmed` – bez commita."""
-    now = utcnow()
-    until = await paid_until(session, payment.user_id)
-    start = until if until and until > now else now
-    payment.period_start = start
-    payment.period_end = add_months(start, 1)
+    """Wpłata pokrywa pierwszy nieopłacony miesiąc; status `confirmed` – bez commita."""
+    user = await session.get(User, payment.user_id)
+    account = await account_for(session, user)  # type: ignore[arg-type]
+    _assign(payment, account, len(await _confirmed(session, payment.user_id)))
     payment.status = "confirmed"
-    payment.confirmed_at = now
+    payment.confirmed_at = utcnow()
     payment.confirmed_by = admin_id
     session.add(payment)
 
@@ -101,12 +261,11 @@ async def _payments(session: AsyncSession, user_id: int, limit: int = 24) -> lis
 
 @router.get("/billing/subscription", response_model=MySubscriptionOut)
 async def my_subscription(session: SessionDep, user: CurrentDoctor) -> MySubscriptionOut:
-    until = await paid_until(session, user.id)  # type: ignore[arg-type]
+    state = await _state(session, user)
     p = price()
     return MySubscriptionOut(
         price=p,
-        paid_until=until,
-        active=bool(until and until > utcnow()),
+        **_state_fields(state),
         payments=[
             SubscriptionPaymentOut.model_validate(x)
             for x in await _payments(session, user.id)  # type: ignore[arg-type]
@@ -120,6 +279,22 @@ async def my_subscription(session: SessionDep, user: CurrentDoctor) -> MySubscri
             online_methods=payments.payment_methods() if payments.is_configured() else [],
         ),
     )
+
+
+def _state_fields(state: AccountState) -> dict:
+    return {
+        "contract_date": state.contract_date,
+        "first_due_date": state.first_due_date,
+        "exempt": state.exempt,
+        "active": state.active,
+        "paid_through": state.paid_through,
+        "current_period": _period_out(state.current),
+        "next_unpaid": _period_out(state.next_unpaid),
+        "overdue_months": state.overdue_months,
+        "overdue_since": state.overdue_since,
+        "overdue_pln": state.overdue_pln,
+        "schedule": [_period_out(x) for x in state.schedule],
+    }
 
 
 async def _notify_admin(user: User, payment: SubscriptionPayment) -> None:
@@ -290,26 +465,75 @@ async def list_payments(
     return list((await session.exec(query)).all())
 
 
-@router.get("/admin/billing/subscriptions/users", response_model=list[UserSubscriptionStatusOut])
-async def users_status(session: SessionDep, admin: CurrentAdmin) -> list[UserSubscriptionStatusOut]:
-    users = await session.exec(
-        select(User.id).where(col(User.role).in_([Role.DOCTOR.value, Role.ADMIN.value]))
+async def _doctor(session: AsyncSession, user_id: int) -> User:
+    user = await session.get(User, user_id)
+    if user is None or user.role != Role.DOCTOR.value:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Nie znaleziono lekarza")
+    return user
+
+
+async def _account_out(
+    session: AsyncSession, user: User, history: list[SubscriptionPayment]
+) -> SubscriptionAccountOut:
+    account = await account_for(session, user)
+    confirmed = [p for p in history if p.status == "confirmed"]
+    state = account_state(account, len(confirmed))
+    return SubscriptionAccountOut(
+        user_id=user.id,  # type: ignore[arg-type]
+        email=user.email,
+        full_name=user.full_name,
+        is_active=user.is_active,
+        note=account.note,
+        **_state_fields(state),
+        total_paid_pln=round(sum(p.gross_pln for p in confirmed if p.method != "manual"), 2),
+        payments=[SubscriptionPaymentOut.model_validate(p) for p in history],
+    )
+
+
+@router.get("/admin/billing/subscriptions/accounts", response_model=list[SubscriptionAccountOut])
+async def accounts(session: SessionDep, admin: CurrentAdmin) -> list[SubscriptionAccountOut]:
+    """Lekarze (to oni płacą abonament): harmonogram, zaległości i pełna historia wpłat."""
+    doctors = list(
+        (
+            await session.exec(
+                select(User).where(User.role == Role.DOCTOR.value).order_by(col(User.full_name))
+            )
+        ).all()
     )
     rows = await session.exec(
-        select(SubscriptionPayment.user_id, func.max(SubscriptionPayment.period_end))
-        .where(SubscriptionPayment.status == "confirmed")
-        .group_by(SubscriptionPayment.user_id)
+        select(SubscriptionPayment)
+        .where(col(SubscriptionPayment.user_id).in_([d.id for d in doctors]))
+        .order_by(col(SubscriptionPayment.created_at).desc())
     )
-    until = {uid: _aware(end) for uid, end in rows.all()}
-    now = utcnow()
-    return [
-        UserSubscriptionStatusOut(
-            user_id=uid,  # type: ignore[arg-type]
-            paid_until=until.get(uid),
-            active=bool(until.get(uid) and until[uid] > now),  # type: ignore[operator]
-        )
-        for uid in users.all()
-    ]
+    history: dict[int, list[SubscriptionPayment]] = {}
+    for payment in rows.all():
+        history.setdefault(payment.user_id, []).append(payment)
+    return [await _account_out(session, d, history.get(d.id, [])) for d in doctors]  # type: ignore[arg-type]
+
+
+@router.patch(
+    "/admin/billing/subscriptions/accounts/{user_id}", response_model=SubscriptionAccountOut
+)
+async def update_account(
+    user_id: int, body: SubscriptionAccountPatch, session: SessionDep, admin: CurrentAdmin
+) -> SubscriptionAccountOut:
+    """Data podpisania umowy, termin pierwszej wpłaty (null = domyślny), zwolnienie, notatka."""
+    user = await _doctor(session, user_id)
+    account = await account_for(session, user)
+    if body.contract_date is not None:
+        account.contract_date = body.contract_date
+    if "first_due_date" in body.model_fields_set:
+        account.first_due_date = body.first_due_date
+    if body.exempt is not None:
+        account.exempt = body.exempt
+    if body.note is not None:
+        account.note = body.note.strip()
+    account.updated_at = utcnow()
+    session.add(account)
+    await session.flush()
+    await _renumber(session, user)
+    await session.commit()
+    return await _account_out(session, user, await _payments(session, user_id, limit=500))
 
 
 async def _decide(
@@ -338,7 +562,7 @@ async def _decide(
 async def confirm_payment(
     payment_id: int, session: SessionDep, admin: CurrentAdmin
 ) -> SubscriptionPayment:
-    """Przelew zaksięgowany – dostęp przedłużony o miesiąc."""
+    """Przelew zaksięgowany – pokrywa pierwszy nieopłacony miesiąc rozliczeniowy."""
     return await _decide(session, payment_id, admin, True)
 
 
@@ -360,9 +584,7 @@ async def manual_payment(
     user_id: int, body: ManualSubscriptionIn, session: SessionDep, admin: CurrentAdmin
 ) -> SubscriptionPayment:
     """Miesiąc abonamentu przyznany przez administratora (wpłata poza systemem, rabat)."""
-    user = await session.get(User, user_id)
-    if user is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Nie znaleziono użytkownika")
+    await _doctor(session, user_id)
     payment = _new_payment(user_id, "manual")
     payment.note = body.note.strip()
     session.add(payment)

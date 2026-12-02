@@ -75,7 +75,8 @@ Nowe funkcje dodawaj **nowymi tabelami**, a nie kolumnami w istniejących (brak 
 | `user_subscriptions` | user_id (PK), started_at (początek okien), monthly_limit_pln, updated_at; brak wiersza = data założenia konta i `BILLING_DEFAULT_LIMIT_PLN` |
 | `credit_topups` | user_id, amount_pln, status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`LOGOPED-<user>-<id>` = tytuł przelewu, ręczne `RECZNE-…`), note, created_at, confirmed_at, confirmed_by |
 | `payment_sessions` | topup_id (→ credit_topups), user_id (bez FK), provider (`stripe`), session_id (unique), status (`open`/`paid`/`failed`/`expired`), payment_method (blik/card/p24), amount_pln, created_at, completed_at |
-| `subscription_payments` | user_id, net_pln, vat_pln, gross_pln, method (`online`/`transfer`/`manual`), status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`ABONAMENT-<user>-<id>`, ręczne `ABONAMENT-RECZNE-…`), note, stripe_session_id (unique), payment_method, period_start, period_end (ustawiane przy potwierdzeniu), created_at, confirmed_at, confirmed_by |
+| `subscription_contracts` | user_id (PK), contract_date (data podpisania umowy – wyznacza miesiące rozliczeniowe), first_due_date (termin pierwszej wpłaty ustawiony przez admina, null = domyślny), exempt, note, updated_at; brak wiersza = późniejsza z `SUBSCRIPTION_BILLING_START` i daty założenia konta |
+| `subscription_payments` | user_id, net_pln, vat_pln, gross_pln, method (`online`/`transfer`/`manual`), status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`ABONAMENT-<user>-<id>`, ręczne `ABONAMENT-RECZNE-…`), note, stripe_session_id (unique), payment_method, period_start, period_end (dni miesiąca rozliczeniowego włącznie, północ UTC; ustawiane przy potwierdzeniu, przeliczane po zmianie daty umowy), created_at, confirmed_at, confirmed_by |
 | `goldset_items` | position, title, question, reference_answer – goldset (poza bazą wiedzy RAG) |
 | `goldset_runs` | started_by, status (`running`/`done`/`failed`/`cancelled`), total, done, errors, note, settings (JSON – migawka: modele, reranker, top_k), avg_score, avg_similarity, avg_latency_ms, total_tokens, started_at, finished_at |
 | `goldset_results` | run_id, item_id, title/question (kopie), answer, sources (JSON), verdict (JSON sędziego), score 0–5, similarity, latency_ms, tokens, judge_tokens, status, error |
@@ -387,10 +388,25 @@ Konto niepowiązane z kartą → komunikat 404.
   Stripe Checkout z `metadata[kind]=subscription`, `product_name` „Miologopeda – abonament miesięczny…”, powrót na
   `/abonament?payment=…` → `POST /billing/subscription/checkout/sync`) albo przelew (`POST /billing/subscription/transfer`,
   max 1 oczekujący, e-mail do admina, anulowanie). Wspólny webhook Stripe najpierw szuka sesji w `subscription_payments`
-  (`subscription.handle_stripe_event`), potem w `payment_sessions`. Każda potwierdzona wpłata = +1 miesiąc od końca
-  ostatniego opłaconego okresu (lub od teraz, gdy wygasł; `billing.add_months`). Admin (`billing-admin.component.ts`):
-  „Abonamenty do potwierdzenia”, kolumna „Abonament do” i „+1 mies.” (wpłata `manual`). Na razie tylko informacyjnie –
-  brak opłaty nie blokuje funkcji; faktury VAT wystawiane poza aplikacją.
+  (`subscription.handle_stripe_event`), potem w `payment_sessions`.
+  **Harmonogram od daty umowy** (`subscription_contracts.contract_date`; domyślnie późniejsza z
+  `SUBSCRIPTION_BILLING_START=2026-12-01` i daty założenia konta; daty kalendarzowe Europe/Warsaw – pakiet `tzdata`):
+  miesiąc rozliczeniowy k = `umowa + k mies.` … dzień przed `umowa + k+1 mies.` (`billing.add_months`, 31. w krótszym
+  miesiącu → ostatni dzień); **termin wpłaty = `umowa + k+1 mies. + 1 dzień`** (umowa 1.12 → miesiąc 1.12–31.12, termin
+  2.01; umowa 10.02 → termin 11. każdego miesiąca; umowa 31. → zawsze 1. dnia). Admin może ustawić termin pierwszej
+  wpłaty (`first_due_date`) – kolejne `add_months(first_due, k)`; null przywraca domyślny. n-ta potwierdzona wpłata
+  (kolejność `confirmed_at`) pokrywa miesiąc n – zaległe spłacane od najstarszego; zmiana daty umowy przelicza okresy
+  zapisane przy wpłatach (`_renumber`). Zaległość (`account_state`) = nieopłacone miesiące, których termin minął,
+  × aktualna cena brutto; `exempt` – bez zaległości. Status miesiąca: paid / overdue / due (bieżący, przed terminem) /
+  upcoming / exempt. API zwraca `contract_date`, `first_due_date`, `paid_through`, `current_period`, `next_unpaid`,
+  `schedule` (do 24 miesięcy, od najnowszego, z kolejnym), zaległość.
+  Lekarz na `/abonament`: status, data umowy, „Bieżący miesiąc rozliczeniowy” (od–do, termin), „Najbliższa wpłata
+  pokryje”, baner zaległości, tabela „Miesiące rozliczeniowe”, historia opłat.
+  Admin (`subscriptions-admin.component.ts`, sekcja „Abonamenty lekarzy” w `/admin`, tylko rola lekarza): przelewy do
+  potwierdzenia, podsumowanie (lekarzy, z zaległością, suma), filtr „Tylko z zaległością”, tabela: stan, data umowy
+  i termin 1. wpłaty (edycja, „przywróć domyślny”), bieżący miesiąc z terminem, opłacony do, zaległość, wpłacono
+  (bez ręcznych), „Zwolniony”, rozwijane miesiące rozliczeniowe + historia wpłat, „+1 mies.” (wpłata `manual`).
+  Na razie tylko informacyjnie – brak opłaty nie blokuje funkcji; faktury VAT wystawiane poza aplikacją.
 - **Ollama na serwerze:** kontener `gemma4` (ollama/ollama, modele m.in. `gemma4:12b`, CPU 8 rdzeni, bez GPU – wolne
   odpowiedzi), współdzielony z botem `babetrade-hermes`, nasłuch w sieci `babetrade-hermes_default` i 127.0.0.1:11434 hosta.
   Backend widzi go po podłączeniu: `docker network connect logoped-assist_logoped_net gemma4` →
@@ -517,7 +533,7 @@ w jednym rekordzie, a szablony z zamkniętą listą ćwiczeń dostaną dokładne
   `GET /admin/billing/topups?status_filter=`, `POST /admin/billing/topups/{id}/confirm|reject`
 - `subscription`: `GET /billing/subscription`, `POST /billing/subscription/checkout`, `POST /billing/subscription/checkout/sync`,
   `POST /billing/subscription/transfer`, `DELETE /billing/subscription/payments/{id}`; admin: `GET /admin/billing/subscriptions?status_filter=`,
-  `GET /admin/billing/subscriptions/users`, `POST /admin/billing/subscriptions/{id}/confirm|reject`, `POST /admin/billing/users/{id}/subscription`
+  `GET /admin/billing/subscriptions/accounts` (lekarze + stan + historia), `PATCH /admin/billing/subscriptions/accounts/{id}` (contract_date, first_due_date – null = domyślny, exempt, note), `POST /admin/billing/subscriptions/{id}/confirm|reject`, `POST /admin/billing/users/{id}/subscription`
 - `calendar`: `GET /calendar/events` (zbiorczy kalendarz lekarza), `GET|POST /patients/{id}/events` (`?start=&end=` ISO), `PUT|DELETE /patients/{id}/events/{eid}`;
   `GET|POST /portal/events`, `PUT|DELETE /portal/events/{eid}` (pacjent)
 - `plan`: `POST /patients/{id}/plan/suggest` (propozycja kroku), `GET /patients/{id}/plan`, `PUT /patients/{id}/plan/settings`, `POST /patients/{id}/plan/steps`,
@@ -556,7 +572,7 @@ jako 600); tło `body` – gradient `#c8e4dd → #1f052e`; karty dashboardu/asys
 `VLLM_BASE_URL`, `VLLM_API_KEY`, `VLLM_CHAT_MODEL` (np. Qwen/Qwen2.5-7B-Instruct), `VLLM_EMBEDDING_MODEL`
 (np. BAAI/bge-m3), `WHISPER_API_URL`, `WHISPER_API_KEY`, `WHISPER_MODEL`, `POSTGRES_USER/PASSWORD/DB` (DB_URL
 budowany w compose), `JWT_SECRET` (≥ 32 zn.), `ACCESS_TOKEN_EXPIRE_MINUTES`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
-`CORS_ORIGINS`, `RERANKER_MODEL`, `RETRIEVAL_TOP_K`, `RERANK_TOP_N`, `RERANK_MIN_SCORE`, `RERANK_FALLBACK_N`, `BILLING_CREDITS_PER_PLN`, `SUBSCRIPTION_NET_PLN`, `SUBSCRIPTION_VAT_RATE`, `TEMPLATE_ANSWER_MODEL`, `TEMPLATE_MAX_TOKENS`,
+`CORS_ORIGINS`, `RERANKER_MODEL`, `RETRIEVAL_TOP_K`, `RERANK_TOP_N`, `RERANK_MIN_SCORE`, `RERANK_FALLBACK_N`, `BILLING_CREDITS_PER_PLN`, `SUBSCRIPTION_NET_PLN`, `SUBSCRIPTION_VAT_RATE`, `SUBSCRIPTION_BILLING_START`, `TEMPLATE_ANSWER_MODEL`, `TEMPLATE_MAX_TOKENS`,
 `LLM_LOG_ENABLED`, `LLM_LOG_RETENTION_DAYS`, `SMTP_HOST/PORT/USER/PASSWORD/FROM/STARTTLS/SSL`, `APP_PUBLIC_URL`,
 `KB_SOURCE_HOST_DIR`, `KB_SCAN_INTERVAL_SECONDS`, `KB_SESSION_GAP_MINUTES`, `OCR_*`, `SEED_ON_STARTUP`.
 Wzorce: `.env.example` (dev) i `deploy/logoped-assist.env.example` (serwer: `/opt/logoped-assist.env`, chmod 600).
@@ -601,6 +617,13 @@ powiązanie z planem), plan działania (CRUD, kolejność, izolacja, kontekst LL
 
 Nowe wpisy dopisuj na górze listy (data, co i dlaczego).
 
+- **2026-12-02** – Abonament liczony od daty podpisania umowy: miesiące rozliczeniowe od dnia umowy, termin wpłaty
+  dzień po końcu miesiąca (umowa 31. → zawsze 1. dnia), admin może ustawić termin pierwszej wpłaty. Lekarz widzi
+  bieżący miesiąc rozliczeniowy, termin i harmonogram. Zaległość liczona dopiero po terminie (wcześniej: od początku
+  miesiąca). Tabela `subscription_accounts` zastąpiona `subscription_contracts` (daty bez godziny, bez przesunięć stref).
+- **2026-12-02** – Panel admina „Abonamenty lekarzy”: lista lekarzy z historią wpłat, zaległościami (od daty
+  naliczania, płatne z góry), zwolnieniem z opłat i edycją początku naliczania. Wpłaty pokrywają teraz kolejne miesiące
+  bez luk (zaległe miesiące najpierw), zamiast liczyć od dnia wpłaty po wygaśnięciu – inaczej zaległości by przepadały.
 - **2026-12-01** – Abonament miesięczny (500 zł netto + 23% VAT) jako osobna zakładka „Abonament” obok „Kredyty”:
   płatność online (Stripe) lub przelewem, każda wpłata przedłuża dostęp o miesiąc; potwierdzanie przelewów
   i ręczne przedłużanie w panelu admina. Wcześniej użytkownicy mogli tylko dokupować kredyty LLM.

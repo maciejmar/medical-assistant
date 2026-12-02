@@ -606,10 +606,32 @@ class SubscriptionPriceOut(BaseModel):
     gross_pln: float
 
 
-class MySubscriptionOut(BaseModel):
-    price: SubscriptionPriceOut
-    paid_until: datetime | None
+class SubscriptionPeriodOut(BaseModel):
+    """Miesiąc rozliczeniowy: dni od–do (włącznie) i termin wpłaty."""
+
+    index: int
+    start: date
+    end: date
+    due_date: date
+    status: Literal["paid", "overdue", "due", "upcoming", "exempt"]
+
+
+class SubscriptionStateOut(BaseModel):
+    contract_date: date
+    first_due_date: date | None = None  # ustawiony przez administratora (None = domyślny)
+    exempt: bool = False
     active: bool
+    paid_through: date | None
+    current_period: SubscriptionPeriodOut | None
+    next_unpaid: SubscriptionPeriodOut
+    overdue_months: int = 0
+    overdue_since: date | None = None
+    overdue_pln: float = 0.0
+    schedule: list[SubscriptionPeriodOut] = []
+
+
+class MySubscriptionOut(SubscriptionStateOut):
+    price: SubscriptionPriceOut
     payments: list[SubscriptionPaymentOut]
     payment: PaymentDetailsOut
 
@@ -619,10 +641,21 @@ class SubscriptionCheckoutOut(BaseModel):
     url: str
 
 
-class UserSubscriptionStatusOut(BaseModel):
+class SubscriptionAccountOut(SubscriptionStateOut):
     user_id: int
-    paid_until: datetime | None
-    active: bool
+    email: str
+    full_name: str
+    is_active: bool
+    note: str
+    total_paid_pln: float
+    payments: list[SubscriptionPaymentOut]
+
+
+class SubscriptionAccountPatch(BaseModel):
+    contract_date: date | None = None
+    first_due_date: date | None = None  # jawne null = przywróć termin domyślny
+    exempt: bool | None = None
+    note: str | None = Field(default=None, max_length=300)
 
 
 class ManualSubscriptionIn(BaseModel):

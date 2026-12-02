@@ -7,8 +7,20 @@ import { SubscriptionComponent } from './subscription.component';
 
 const DATA: MySubscription = {
   price: { net_pln: 500, vat_rate: 0.23, vat_pln: 115, gross_pln: 615 },
-  paid_until: null,
+  contract_date: '2026-08-10',
+  first_due_date: null,
+  exempt: false,
   active: false,
+  paid_through: null,
+  current_period: { index: 3, start: '2026-11-10', end: '2026-12-09', due_date: '2026-12-11', status: 'due' },
+  next_unpaid: { index: 0, start: '2026-08-10', end: '2026-09-09', due_date: '2026-09-11', status: 'overdue' },
+  overdue_months: 3,
+  overdue_since: '2026-09-11',
+  overdue_pln: 1845,
+  schedule: [
+    { index: 4, start: '2026-12-10', end: '2027-01-09', due_date: '2027-01-11', status: 'upcoming' },
+    { index: 3, start: '2026-11-10', end: '2026-12-09', due_date: '2026-12-11', status: 'due' },
+  ],
   payments: [],
   payment: { recipient: 'Webaby', bank_account: '12 3456 7890', amounts: [615], credits_per_pln: 100, online_enabled: true, online_methods: ['blik', 'card'] },
 };
@@ -29,8 +41,12 @@ describe('SubscriptionComponent', () => {
 
   it('pokazuje cenę netto + VAT i przyjmuje zamówienie przelewu', () => {
     const { fixture, http, el } = setup();
-    expect(el.textContent).toContain('Nieopłacony');
+    expect(el.textContent).toContain('Zaległość: 3 miesiące');
+    expect(el.textContent).toMatch(/1\s?845,00/);
     expect(el.textContent).toContain('VAT 23%');
+    expect(el.textContent).toContain('10.11.2026 – 09.12.2026');
+    expect(el.textContent).toContain('Termin wpłaty: 11.12.2026');
+    expect(el.textContent).toContain('Nadchodzący');
     expect(el.textContent).toMatch(/615,00/);
     expect(el.textContent).toContain('Kredyty');
 

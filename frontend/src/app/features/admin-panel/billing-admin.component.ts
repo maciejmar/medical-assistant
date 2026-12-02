@@ -1,7 +1,7 @@
 import { DatePipe } from '@angular/common';
 import { Observable } from 'rxjs';
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
-import { BillingService, SubscriptionPayment, TopUp, UserCredits, UserSubscriptionStatus, formatPln } from '../../core/billing.service';
+import { BillingService, TopUp, UserCredits, formatPln } from '../../core/billing.service';
 import { ROLE_LABELS, Role } from '../../shared/models';
 import { CreditMeterComponent } from '../../shared/credit-meter.component';
 
@@ -34,25 +34,6 @@ import { CreditMeterComponent } from '../../shared/credit-meter.component';
       </section>
     }
 
-    @if (pendingSubs().length > 0) {
-      <section class="card mt-6 border-amber-300" aria-labelledby="subs-heading">
-        <h2 id="subs-heading" class="mb-3 font-semibold">Abonamenty do potwierdzenia ({{ pendingSubs().length }})</h2>
-        <p class="mb-3 text-xs text-slate-500">Potwierdzenie przedłuża abonament użytkownika o miesiąc (od końca opłaconego okresu).</p>
-        <ul class="divide-y divide-slate-100 text-sm">
-          @for (p of pendingSubs(); track p.id) {
-            <li class="flex flex-wrap items-center gap-3 py-2">
-              <span class="w-24 font-semibold tabular-nums">{{ pln(p.gross_pln) }}</span>
-              <span class="min-w-0 flex-1">{{ userName(p.user_id) }}</span>
-              <span class="font-mono text-xs text-slate-600">{{ p.reference }}</span>
-              <span class="text-xs text-slate-500">{{ p.created_at | date: 'dd.MM.yyyy HH:mm' }}</span>
-              <button type="button" class="btn-primary !px-3 !py-1 !text-xs" [disabled]="busy()" (click)="decideSub(p, true)">Wpłata zaksięgowana</button>
-              <button type="button" class="btn-secondary !px-3 !py-1 !text-xs" [disabled]="busy()" (click)="decideSub(p, false)">Odrzuć</button>
-            </li>
-          }
-        </ul>
-      </section>
-    }
-
     <section class="card mt-6" aria-labelledby="credits-heading">
       <h2 id="credits-heading" class="mb-1 font-semibold">Kredyty użytkowników</h2>
       <p class="mb-3 text-xs text-slate-500">
@@ -63,7 +44,7 @@ import { CreditMeterComponent } from '../../shared/credit-meter.component';
         <p class="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{{ e }}</p>
       }
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[60rem] text-sm">
+        <table class="w-full min-w-[52rem] text-sm">
           <thead>
             <tr class="text-left text-xs uppercase text-slate-500">
               <th class="pb-2">Użytkownik</th>
@@ -71,7 +52,6 @@ import { CreditMeterComponent } from '../../shared/credit-meter.component';
               <th class="pb-2">Okno (odnowienie)</th>
               <th class="pb-2">Limit / mies.</th>
               <th class="pb-2">Start subskrypcji</th>
-              <th class="pb-2">Abonament do</th>
               <th class="pb-2 text-right">Doładuj</th>
             </tr>
           </thead>
@@ -101,14 +81,6 @@ import { CreditMeterComponent } from '../../shared/credit-meter.component';
                 <td class="py-2 pr-3">
                   <input type="date" class="field !w-36 !py-1 !text-xs" [value]="dateValue(u.status.started_at)" (change)="saveStart(u, $any($event.target).value)" [attr.aria-label]="'Start subskrypcji ' + u.email" />
                 </td>
-                <td class="py-2 pr-3 text-xs">
-                  @if (subscriptionOf(u.user_id); as s) {
-                    <span class="block font-medium" [class]="s.active ? 'text-emerald-700' : 'text-red-600'">{{ s.paid_until | date: 'dd.MM.yyyy' }}</span>
-                  } @else {
-                    <span class="block text-slate-400">nieopłacony</span>
-                  }
-                  <button type="button" class="mt-0.5 text-[11px] font-medium text-brand-700 hover:underline" [disabled]="busy()" (click)="grantMonth(u)">+1 mies.</button>
-                </td>
                 <td class="py-2 text-right">
                   <div class="flex items-center justify-end gap-1">
                     <input type="number" min="1" step="1" class="field !w-20 !py-1 !text-xs" placeholder="zł" #topup [attr.aria-label]="'Kwota doładowania ' + u.email" />
@@ -128,8 +100,6 @@ export class BillingAdminComponent implements OnInit {
 
   protected readonly users = signal<UserCredits[]>([]);
   protected readonly pending = signal<TopUp[]>([]);
-  protected readonly pendingSubs = signal<SubscriptionPayment[]>([]);
-  private readonly subscriptions = signal<Map<number, UserSubscriptionStatus>>(new Map());
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
   private readonly names = computed(() => new Map(this.users().map((u) => [u.user_id, `${u.full_name} (${u.email})`])));
@@ -184,27 +154,6 @@ export class BillingAdminComponent implements OnInit {
     this.run(this.api.manualTopUp(u.user_id, amount, 'doładowanie przez administratora'));
   }
 
-  /** Status abonamentu konta (null = nigdy nieopłacony). */
-  protected subscriptionOf(userId: number): UserSubscriptionStatus | null {
-    const s = this.subscriptions().get(userId);
-    return s?.paid_until ? s : null;
-  }
-
-  protected grantMonth(u: UserCredits): void {
-    if (confirm(`Przedłużyć abonament ${u.full_name} o miesiąc (bez płatności w systemie)?`)) {
-      this.run(this.api.manualSubscription(u.user_id, 'przedłużenie przez administratora'));
-    }
-  }
-
-  protected decideSub(p: SubscriptionPayment, confirmed: boolean): void {
-    const question = confirmed
-      ? `Potwierdzić wpłatę abonamentu ${this.pln(p.gross_pln)} (${p.reference})?`
-      : `Odrzucić opłatę abonamentu ${p.reference}?`;
-    if (confirm(question)) {
-      this.run(confirmed ? this.api.confirmSubscriptionPayment(p.id) : this.api.rejectSubscriptionPayment(p.id));
-    }
-  }
-
   protected decide(t: TopUp, confirmed: boolean): void {
     const question = confirmed
       ? `Potwierdzić wpłatę ${this.pln(t.amount_pln)} (${t.reference})?`
@@ -236,9 +185,5 @@ export class BillingAdminComponent implements OnInit {
       error: () => this.error.set('Nie udało się wczytać kredytów użytkowników.'),
     });
     this.api.topUps('pending').subscribe({ next: (t) => this.pending.set(t) });
-    this.api.subscriptionPayments('pending').subscribe({ next: (p) => this.pendingSubs.set(p) });
-    this.api.usersSubscriptions().subscribe({
-      next: (rows) => this.subscriptions.set(new Map(rows.map((r) => [r.user_id, r]))),
-    });
   }
 }

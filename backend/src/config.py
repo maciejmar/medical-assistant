@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     # (online przez Stripe albo przelewem), każda opłacona wpłata przedłuża dostęp o miesiąc.
     subscription_net_pln: float = 500.0
     subscription_vat_rate: float = 0.23
+    # Od kiedy naliczany jest abonament (zaległości): późniejsza z tej daty i daty założenia konta;
+    # administrator może ją zmienić dla konkretnego lekarza.
+    subscription_billing_start: str = "2026-12-01"
     # Płatności online (Stripe Checkout: BLIK, karta, Przelewy24); puste klucze = tylko przelew.
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
