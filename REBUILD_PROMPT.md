@@ -77,6 +77,8 @@ Nowe funkcje dodawaj **nowymi tabelami**, a nie kolumnami w istniejących (brak 
 | `payment_sessions` | topup_id (→ credit_topups), user_id (bez FK), provider (`stripe`), session_id (unique), status (`open`/`paid`/`failed`/`expired`), payment_method (blik/card/p24), amount_pln, created_at, completed_at |
 | `subscription_contracts` | user_id (PK), contract_date (data podpisania umowy – wyznacza miesiące rozliczeniowe), first_due_date (termin pierwszej wpłaty ustawiony przez admina, null = domyślny), exempt, note, updated_at; brak wiersza = późniejsza z `SUBSCRIPTION_BILLING_START` i daty założenia konta |
 | `subscription_payments` | user_id, net_pln, vat_pln, gross_pln, method (`online`/`transfer`/`manual`), status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`ABONAMENT-<user>-<id>`, ręczne `ABONAMENT-RECZNE-…`), note, stripe_session_id (unique), payment_method, period_start, period_end (dni miesiąca rozliczeniowego włącznie, północ UTC; ustawiane przy potwierdzeniu, przeliczane po zmianie daty umowy), created_at, confirmed_at, confirmed_by |
+| `feedback_access` | user_id (PK), enabled, updated_at, updated_by – zakładka „Uwagi” wyłączona lekarzowi przez admina; brak wiersza = włączona, admini zawsze mają dostęp |
+| `feedback_notes` | user_id, title, content, priority (1 drobny … 5 krytyczny), created_at, updated_at – kafelki „Uwagi i pomysły” |
 | `goldset_items` | position, title, question, reference_answer – goldset (poza bazą wiedzy RAG) |
 | `goldset_runs` | started_by, status (`running`/`done`/`failed`/`cancelled`), total, done, errors, note, settings (JSON – migawka: modele, reranker, top_k), avg_score, avg_similarity, avg_latency_ms, total_tokens, started_at, finished_at |
 | `goldset_results` | run_id, item_id, title/question (kopie), answer, sources (JSON), verdict (JSON sędziego), score 0–5, similarity, latency_ms, tokens, judge_tokens, status, error |
@@ -414,6 +416,24 @@ Konto niepowiązane z kartą → komunikat 404.
   promptu ~26 tok/s (odpowiedź RAG ≈ kilka minut) – dlatego model zastępczy może też być tanim modelem w chmurze
   (`LOCAL_LLM_BASE_URL` + `LOCAL_LLM_API_KEY` + `LOCAL_LLM_MODEL`, dowolny endpoint OpenAI-compatible).
 
+## 9b. Uwagi i pomysły użytkowników (`api/feedback.py`, `/uwagi`)
+
+- Zakładka **„Uwagi”** w menu lekarza i administratora (`doctorGuard`; pacjenci – 403). Strona z kafelkami
+  (`features/feedback/feedback.component.ts`, `core/feedback.service.ts`): „+ Nowy kafelek” tworzy pusty kafelek
+  (priorytet „Średni”), tytuł i treść edytowane w miejscu i zapisywane po opuszczeniu pola („Zapisano”), 5 przycisków
+  ważności, „Usuń”. Poziomy (`PRIORITIES`): 1 Drobny (niebieski), 2 Niski (indygo), 3 Średni (róż), 4 Wysoki (rose),
+  5 Krytyczny (czerwony) – tło kafelka półprzezroczyste (`bg-…/10…/25`) i lewa krawędź w kolorze poziomu.
+  Kafelki po zmianie ważności nie przeskakują; lista sortowana (ważność malejąco, data) przy wczytaniu.
+- API: `GET/POST /feedback`, `PATCH /feedback/{id}` (tylko autor), `DELETE /feedback/{id}` (autor lub admin);
+  admin: `GET /admin/feedback?user_id=&priority=` (wszystkich), `GET /admin/feedback/authors` (autorzy z liczbą uwag).
+- Admin na `/uwagi`: przełącznik „Moje” / „Wszystkich użytkowników”; w drugim widoku filtr autora (select) i ważności
+  (przyciski), cudze kafelki tylko do odczytu z nazwiskiem autora (może je usunąć).
+- **Wyłączanie zakładki per lekarz:** admin w widoku „Wszystkich użytkowników” → rozwijane „Dostęp lekarzy do zakładki”
+  (lista lekarzy z liczbą kafelków, przełącznik Włączona/Wyłączona; `GET /admin/feedback/access`,
+  `PUT /admin/feedback/access/{user_id}` `{enabled}`). Wyłączonemu lekarzowi `GET /feedback/access` → `{enabled:false}`
+  – pasek nawigacji ukrywa link „Uwagi” (`FeedbackService.enabled`, odświeżane przy nawigacji), a `/feedback*` → 403
+  (strona pokazuje komunikat). Jego kafelki zostają w bazie i są widoczne dla admina.
+
 ## 10. Baza wiedzy RAG
 
 **Widoczność:** każdy materiał jest **wspólny** (dla wszystkich użytkowników, w odpowiedziach dla każdego)
@@ -531,6 +551,8 @@ w jednym rekordzie, a szablony z zamkniętą listą ćwiczeń dostaną dokładne
   `POST /billing/checkout/sync`, `POST /payments/stripe/webhook` (bez JWT, podpis Stripe); admin: `GET /admin/billing/users`,
   `PATCH /admin/billing/users/{id}` (limit, start subskrypcji), `POST /admin/billing/users/{id}/topups` (ręczne),
   `GET /admin/billing/topups?status_filter=`, `POST /admin/billing/topups/{id}/confirm|reject`
+- `feedback`: `GET /feedback/access`, `GET/POST /feedback`, `PATCH/DELETE /feedback/{id}`; admin: `GET /admin/feedback?user_id=&priority=`,
+  `GET /admin/feedback/authors`, `GET /admin/feedback/access`, `PUT /admin/feedback/access/{user_id}`
 - `subscription`: `GET /billing/subscription`, `POST /billing/subscription/checkout`, `POST /billing/subscription/checkout/sync`,
   `POST /billing/subscription/transfer`, `DELETE /billing/subscription/payments/{id}`; admin: `GET /admin/billing/subscriptions?status_filter=`,
   `GET /admin/billing/subscriptions/accounts` (lekarze + stan + historia), `PATCH /admin/billing/subscriptions/accounts/{id}` (contract_date, first_due_date – null = domyślny, exempt, note), `POST /admin/billing/subscriptions/{id}/confirm|reject`, `POST /admin/billing/users/{id}/subscription`
@@ -553,7 +575,7 @@ w jednym rekordzie, a szablony z zamkniętą listą ćwiczeń dostaną dokładne
 
 ## 12. Frontend – struktura
 
-`core/` (serwisy: auth, admin, patients, chat, portal, audio-recording, speech, interview, plan, calendar, billing; guardy: `doctorGuard` = lekarz lub admin,
+`core/` (serwisy: auth, admin, patients, chat, portal, audio-recording, speech, interview, plan, calendar, billing, feedback; guardy: `doctorGuard` = lekarz lub admin,
 `adminGuard`, `patientGuard`, `guestGuard`; interceptor JWT z wylogowaniem przy 401),
 `features/` (auth, dashboard, patient-info + patient-care + patient-interview + patient-plan, chat, admin-panel + llm-logs + knowledge-base +
 import-progress + interview-template, patient-portal), `shared/` (modele, navbar, utils). Trasy ładowane leniwie; `homeRoute()`:
@@ -617,6 +639,10 @@ powiązanie z planem), plan działania (CRUD, kolejność, izolacja, kontekst LL
 
 Nowe wpisy dopisuj na górze listy (data, co i dlaczego).
 
+- **2026-12-02** – Zakładka „Uwagi” (lekarze i admin, bez pacjentów): kafelki z uwagami i pomysłami na zmiany
+  w aplikacji, 5 poziomów ważności (Drobny → Krytyczny, kolor od niebieskiego do czerwonego). Admin widzi kafelki
+  wszystkich z filtrem po autorze i ważności – zbieranie opinii lekarzy w jednym miejscu. Admin może wyłączyć
+  zakładkę poszczególnym lekarzom (tabela `feedback_access`).
 - **2026-12-02** – Abonament liczony od daty podpisania umowy: miesiące rozliczeniowe od dnia umowy, termin wpłaty
   dzień po końcu miesiąca (umowa 31. → zawsze 1. dnia), admin może ustawić termin pierwszej wpłaty. Lekarz widzi
   bieżący miesiąc rozliczeniowy, termin i harmonogram. Zaległość liczona dopiero po terminie (wcześniej: od początku

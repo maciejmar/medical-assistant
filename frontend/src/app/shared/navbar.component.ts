@@ -4,6 +4,7 @@ import { NavigationEnd, Router, RouterLink, RouterLinkActive } from '@angular/ro
 import { filter } from 'rxjs';
 import { AuthService } from '../core/auth.service';
 import { BillingService, formatCredits } from '../core/billing.service';
+import { FeedbackService } from '../core/feedback.service';
 import { CreditRingComponent } from './credit-ring.component';
 
 @Component({
@@ -41,6 +42,9 @@ import { CreditRingComponent } from './credit-ring.component';
             <a routerLink="/dashboard" routerLinkActive="bg-brand-50 text-brand-700" class="rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-100" (click)="open.set(false)">Pacjenci</a>
             <a routerLink="/kalendarz" routerLinkActive="bg-brand-50 text-brand-700" class="rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-100" (click)="open.set(false)">Kalendarz</a>
             <a routerLink="/chat" routerLinkActive="bg-brand-50 text-brand-700" class="rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-100" (click)="open.set(false)">Asystent</a>
+            @if (feedback.enabled()) {
+              <a routerLink="/uwagi" routerLinkActive="bg-brand-50 text-brand-700" class="rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-100" title="Uwagi i pomysły na zmiany w aplikacji" (click)="open.set(false)">Uwagi</a>
+            }
           }
           @if (auth.isAdmin()) {
             <a routerLink="/admin" routerLinkActive="bg-brand-50 text-brand-700" [routerLinkActiveOptions]="{ exact: true }" class="rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-100" (click)="open.set(false)">Panel administratora</a>
@@ -74,6 +78,7 @@ import { CreditRingComponent } from './credit-ring.component';
 export class NavbarComponent {
   protected readonly auth = inject(AuthService);
   protected readonly billing = inject(BillingService);
+  protected readonly feedback = inject(FeedbackService);
   protected readonly open = signal(false);
 
   protected credits(value: number, withWord = true): string {
@@ -90,6 +95,7 @@ export class NavbarComponent {
       .subscribe(() => {
         if (this.auth.canTreat()) {
           this.billing.refresh();
+          this.feedback.refreshAccess();
         }
       });
   }

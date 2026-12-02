@@ -400,6 +400,35 @@ class SubscriptionPayment(SQLModel, table=True):
     confirmed_by: int | None = Field(default=None)
 
 
+class FeedbackNote(SQLModel, table=True):
+    """Kafelek z uwagą / pomysłem na zmianę w aplikacji (lekarz lub administrator).
+    `priority` 1–5: 1 = drobny … 5 = krytyczny. Edytuje autor; admin widzi i usuwa wszystkie."""
+
+    __tablename__ = "feedback_notes"
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(
+        sa_column=Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    )
+    title: str = Field(default="", max_length=200)
+    content: str = Field(default="", max_length=5000)
+    priority: int = Field(default=3, index=True)
+    created_at: datetime = _ts(index=True)
+    updated_at: datetime = _ts()
+
+
+class FeedbackAccess(SQLModel, table=True):
+    """Dostęp lekarza do zakładki „Uwagi” – administrator może ją wyłączyć.
+    Brak wiersza = zakładka włączona; administratorzy mają ją zawsze."""
+
+    __tablename__ = "feedback_access"
+
+    user_id: int = Field(sa_column=Column(Integer, ForeignKey("users.id"), primary_key=True))
+    enabled: bool = Field(default=True)
+    updated_at: datetime = _ts()
+    updated_by: int | None = Field(default=None)
+
+
 class GoldsetItem(SQLModel, table=True):
     """Pytanie testowe z odpowiedzią wzorcową (goldset) – poza bazą wiedzy RAG."""
 

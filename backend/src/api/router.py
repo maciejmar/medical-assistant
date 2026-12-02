@@ -8,6 +8,7 @@ from . import (
     calendar,
     chat,
     exercises,
+    feedback,
     goldset,
     interview,
     knowledge,
@@ -35,4 +36,5 @@ api_router.include_router(admin.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(goldset.router)
 api_router.include_router(exercises.router)
+api_router.include_router(feedback.router)
 api_router.include_router(templates.router)

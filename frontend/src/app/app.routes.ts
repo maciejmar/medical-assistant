@@ -54,6 +54,11 @@ export const routes: Routes = [
     loadComponent: () => import('./features/credits/subscription.component').then((m) => m.SubscriptionComponent),
   },
   {
+    path: 'uwagi',
+    canActivate: [doctorGuard],
+    loadComponent: () => import('./features/feedback/feedback.component').then((m) => m.FeedbackComponent),
+  },
+  {
     path: 'admin',
     canActivate: [adminGuard],
     loadComponent: () =>

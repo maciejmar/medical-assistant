@@ -662,6 +662,54 @@ class ManualSubscriptionIn(BaseModel):
     note: str = Field(default="", max_length=300)
 
 
+class FeedbackNoteIn(BaseModel):
+    title: str = Field(default="", max_length=200)
+    content: str = Field(default="", max_length=5000)
+    priority: int = Field(default=3, ge=1, le=5)
+
+
+class FeedbackNotePatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    content: str | None = Field(default=None, max_length=5000)
+    priority: int | None = Field(default=None, ge=1, le=5)
+
+
+class FeedbackNoteOut(BaseModel):
+    id: int
+    user_id: int
+    author_name: str
+    author_email: str
+    title: str
+    content: str
+    priority: int
+    created_at: datetime
+    updated_at: datetime
+    mine: bool
+
+
+class FeedbackAuthorOut(BaseModel):
+    user_id: int
+    full_name: str
+    email: str
+    count: int
+
+
+class FeedbackAccessOut(BaseModel):
+    enabled: bool
+
+
+class FeedbackAccessIn(BaseModel):
+    enabled: bool
+
+
+class FeedbackUserAccessOut(BaseModel):
+    user_id: int
+    full_name: str
+    email: str
+    enabled: bool
+    count: int
+
+
 class SuggestionSourceOut(BaseModel):
     index: int
     title: str
