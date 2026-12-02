@@ -153,3 +153,61 @@ async def test_online_payments_disabled_without_keys(client):
     assert me["payment"]["online_enabled"] is False
     response = await client.post("/api/billing/checkout", json={"amount_pln": 20}, headers=doctor)
     assert response.status_code == 503
+
+
+# --- abonament miesięczny -----------------------------------------------------------------------
+
+
+async def test_subscription_price_and_online_payment_extends_month(client, stripe):
+    doctor = await _doctor(client)
+    sub = (await client.get("/api/billing/subscription", headers=doctor)).json()
+    assert sub["price"] == {
+        "net_pln": 500.0,
+        "vat_rate": 0.23,
+        "vat_pln": 115.0,
+        "gross_pln": 615.0,
+    }
+    assert sub["active"] is False and sub["paid_until"] is None
+
+    started = await client.post("/api/billing/subscription/checkout", headers=doctor)
+    assert started.status_code == 201, started.text
+    _, _, data = stripe["requests"][0]
+    assert data["line_items[0][price_data][unit_amount]"] == "61500"
+    assert data["metadata[kind]"] == "subscription"
+    assert "/abonament?payment=success" in data["success_url"]
+
+    session = stripe["sessions"]["cs_test_1"]
+    assert (await _webhook(client, _completed(session))).status_code == 200
+    assert (await _webhook(client, _completed(session))).status_code == 200  # ponowienie
+    sub = (await client.get("/api/billing/subscription", headers=doctor)).json()
+    assert sub["active"] is True
+    first = sub["payments"][0]
+    assert first["status"] == "confirmed" and sub["paid_until"].startswith(first["period_end"][:19])
+
+    # Kolejna wpłata przedłuża od końca opłaconego okresu, a kredyty pozostają nietknięte.
+    await client.post("/api/billing/subscription/checkout", headers=doctor)
+    await _webhook(client, _completed(stripe["sessions"]["cs_test_2"]))
+    sub2 = (await client.get("/api/billing/subscription", headers=doctor)).json()
+    assert sub2["payments"][0]["period_start"] == first["period_end"]
+    me = (await client.get("/api/billing/me", headers=doctor)).json()
+    assert me["status"]["available_pln"] == 5.0 and me["topups"] == []
+
+
+async def test_subscription_transfer_confirmed_by_admin(client, make_headers):
+    doctor = await _doctor(client)
+    admin = await make_headers("admin@example.com", Role.ADMIN)
+    ordered = await client.post("/api/billing/subscription/transfer", headers=doctor)
+    assert ordered.status_code == 201 and ordered.json()["reference"].startswith("ABONAMENT-")
+    again = await client.post("/api/billing/subscription/transfer", headers=doctor)
+    assert again.status_code == 409
+
+    pending = (await client.get("/api/admin/billing/subscriptions", headers=admin)).json()
+    assert [p["id"] for p in pending] == [ordered.json()["id"]]
+    assert (await client.get("/api/admin/billing/topups", headers=admin)).json() == []
+    done = await client.post(
+        f"/api/admin/billing/subscriptions/{ordered.json()['id']}/confirm", headers=admin
+    )
+    assert done.status_code == 200 and done.json()["status"] == "confirmed"
+    users = (await client.get("/api/admin/billing/subscriptions/users", headers=admin)).json()
+    assert any(u["active"] for u in users)
+    assert (await client.get("/api/billing/subscription", headers=doctor)).json()["active"]

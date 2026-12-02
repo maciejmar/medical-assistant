@@ -57,28 +57,37 @@ async def _request(method: str, path: str, data: dict[str, Any] | None = None) -
 
 
 async def create_checkout(
-    *, amount_pln: float, reference: str, topup_id: int, email: str
+    *,
+    amount_pln: float,
+    reference: str,
+    email: str,
+    topup_id: int | None = None,
+    product_name: str | None = None,
+    return_path: str = "/kredyty",
+    kind: str = "credits",
 ) -> dict[str, Any]:
-    """Tworzy sesję Checkout w PLN; zwraca obiekt sesji (m.in. `id`, `url`)."""
+    """Tworzy sesję Checkout w PLN; zwraca obiekt sesji (m.in. `id`, `url`).
+    `kind` = credits (doładowanie) | subscription (abonament) – w metadanych sesji."""
     base = settings.app_public_url.rstrip("/")
     data: dict[str, Any] = {
         "mode": "payment",
         "locale": "pl",
         "customer_email": email,
         "client_reference_id": reference,
-        "metadata[topup_id]": str(topup_id),
+        "metadata[kind]": kind,
         "metadata[reference]": reference,
         "line_items[0][quantity]": "1",
         "line_items[0][price_data][currency]": "pln",
         "line_items[0][price_data][unit_amount]": str(round(amount_pln * 100)),
-        "line_items[0][price_data][product_data][name]": (
-            f"Miologopeda – {round(amount_pln * settings.billing_credits_per_pln)} kredytów"
-        ),
-        "success_url": f"{base}/kredyty?payment=success&session_id={{CHECKOUT_SESSION_ID}}",
-        "cancel_url": f"{base}/kredyty?payment=cancelled",
+        "line_items[0][price_data][product_data][name]": product_name
+        or f"Miologopeda – {round(amount_pln * settings.billing_credits_per_pln)} kredytów",
+        "success_url": f"{base}{return_path}?payment=success&session_id={{CHECKOUT_SESSION_ID}}",
+        "cancel_url": f"{base}{return_path}?payment=cancelled",
         # Porzucona płatność wygasa po 30 min (minimum Stripe) – zamówienie zostaje anulowane.
         "expires_at": str(int(time.time()) + 31 * 60),
     }
+    if topup_id is not None:
+        data["metadata[topup_id]"] = str(topup_id)
     return await _request("POST", "/checkout/sessions", data)
 
 

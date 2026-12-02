@@ -48,6 +48,37 @@ export interface MyCredits {
   payment: PaymentDetails;
 }
 
+export interface SubscriptionPayment {
+  id: number;
+  user_id: number;
+  net_pln: number;
+  vat_pln: number;
+  gross_pln: number;
+  method: 'online' | 'transfer' | 'manual';
+  status: 'pending' | 'confirmed' | 'rejected' | 'cancelled';
+  reference: string;
+  note: string;
+  payment_method: string;
+  period_start: string | null;
+  period_end: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+}
+
+export interface MySubscription {
+  price: { net_pln: number; vat_rate: number; vat_pln: number; gross_pln: number };
+  paid_until: string | null;
+  active: boolean;
+  payments: SubscriptionPayment[];
+  payment: PaymentDetails;
+}
+
+export interface UserSubscriptionStatus {
+  user_id: number;
+  paid_until: string | null;
+  active: boolean;
+}
+
 export interface UserCredits {
   user_id: number;
   email: string;
@@ -131,7 +162,49 @@ export class BillingService {
     return this.http.delete<void>(`/api/billing/topups/${id}`);
   }
 
+  // --- abonament miesięczny (osobno od kredytów) ---
+
+  subscription(): Observable<MySubscription> {
+    return this.http.get<MySubscription>('/api/billing/subscription');
+  }
+
+  subscriptionCheckout(): Observable<{ payment_id: number; url: string }> {
+    return this.http.post<{ payment_id: number; url: string }>('/api/billing/subscription/checkout', {});
+  }
+
+  syncSubscriptionCheckout(sessionId: string): Observable<SubscriptionPayment> {
+    return this.http.post<SubscriptionPayment>('/api/billing/subscription/checkout/sync', { session_id: sessionId });
+  }
+
+  orderSubscriptionTransfer(): Observable<SubscriptionPayment> {
+    return this.http.post<SubscriptionPayment>('/api/billing/subscription/transfer', {});
+  }
+
+  cancelSubscriptionPayment(id: number): Observable<void> {
+    return this.http.delete<void>(`/api/billing/subscription/payments/${id}`);
+  }
+
   // --- administrator ---
+
+  subscriptionPayments(status: string | null = 'pending'): Observable<SubscriptionPayment[]> {
+    return this.http.get<SubscriptionPayment[]>('/api/admin/billing/subscriptions', { params: { status_filter: status ?? '' } });
+  }
+
+  usersSubscriptions(): Observable<UserSubscriptionStatus[]> {
+    return this.http.get<UserSubscriptionStatus[]>('/api/admin/billing/subscriptions/users');
+  }
+
+  confirmSubscriptionPayment(id: number): Observable<SubscriptionPayment> {
+    return this.http.post<SubscriptionPayment>(`/api/admin/billing/subscriptions/${id}/confirm`, {});
+  }
+
+  rejectSubscriptionPayment(id: number): Observable<SubscriptionPayment> {
+    return this.http.post<SubscriptionPayment>(`/api/admin/billing/subscriptions/${id}/reject`, {});
+  }
+
+  manualSubscription(userId: number, note: string): Observable<SubscriptionPayment> {
+    return this.http.post<SubscriptionPayment>(`/api/admin/billing/users/${userId}/subscription`, { note });
+  }
 
   usersCredits(): Observable<UserCredits[]> {
     return this.http.get<UserCredits[]>('/api/admin/billing/users');

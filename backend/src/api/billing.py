@@ -12,6 +12,7 @@ from ..auth import CurrentAdmin, CurrentDoctor, SessionDep
 from ..config import settings
 from ..database import CreditTopUp, PaymentSession, Role, User, utcnow
 from ..llm import _in_background
+from . import subscription
 from .schemas import (
     CheckoutOut,
     CheckoutSyncIn,
@@ -377,6 +378,10 @@ async def stripe_webhook(request: Request, session: SessionDep) -> dict[str, boo
     event = json.loads(payload)
     kind = event.get("type", "")
     checkout = (event.get("data") or {}).get("object") or {}
+    if kind.startswith("checkout.session.") and await subscription.handle_stripe_event(
+        session, kind, checkout
+    ):
+        return {"received": True}  # sesja opłaty abonamentowej
     if kind in {
         "checkout.session.completed",
         "checkout.session.async_payment_succeeded",

@@ -15,6 +15,7 @@ from . import (
     patients,
     plan,
     plan_suggest,
+    subscription,
     templates,
 )
 
@@ -27,6 +28,7 @@ api_router.include_router(plan.router)
 api_router.include_router(plan_suggest.router)
 api_router.include_router(calendar.router)
 api_router.include_router(billing.router)
+api_router.include_router(subscription.router)
 api_router.include_router(chat.router)
 api_router.include_router(audio.router)
 api_router.include_router(admin.router)

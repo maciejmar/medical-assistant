@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     billing_topup_amounts: str = "20,50,100"
     topup_bank_account: str = ""
     topup_recipient: str = "Webaby"
+    # Abonament miesięczny (osobno od kredytów): kwota netto + VAT; płatność raz w miesiącu
+    # (online przez Stripe albo przelewem), każda opłacona wpłata przedłuża dostęp o miesiąc.
+    subscription_net_pln: float = 500.0
+    subscription_vat_rate: float = 0.23
     # Płatności online (Stripe Checkout: BLIK, karta, Przelewy24); puste klucze = tylko przelew.
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""

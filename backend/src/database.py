@@ -356,6 +356,34 @@ class PaymentSession(SQLModel, table=True):
     completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
+class SubscriptionPayment(SQLModel, table=True):
+    """Opłata abonamentowa (miesięczna, netto + VAT) – niezależna od kredytów LLM.
+    `pending` → `confirmed` (online: webhook Stripe; przelew: administrator) przedłuża dostęp
+    o miesiąc od końca ostatniego opłaconego okresu (albo od chwili potwierdzenia, gdy wygasł);
+    `rejected` / `cancelled` – bez skutku. Sesja Stripe zapisana w wierszu (rozliczana raz)."""
+
+    __tablename__ = "subscription_payments"
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(
+        sa_column=Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    )
+    net_pln: float
+    vat_pln: float
+    gross_pln: float
+    method: str = Field(default="transfer", max_length=20)  # online | transfer | manual
+    status: str = Field(default="pending", max_length=20, index=True)
+    reference: str = Field(default="", max_length=60)
+    note: str = Field(default="", max_length=300)
+    stripe_session_id: str | None = Field(default=None, max_length=255, unique=True, index=True)
+    payment_method: str = Field(default="", max_length=40)
+    period_start: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    period_end: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    created_at: datetime = _ts(index=True)
+    confirmed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    confirmed_by: int | None = Field(default=None)
+
+
 class GoldsetItem(SQLModel, table=True):
     """Pytanie testowe z odpowiedzią wzorcową (goldset) – poza bazą wiedzy RAG."""
 

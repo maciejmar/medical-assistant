@@ -49,6 +49,11 @@ export const routes: Routes = [
     loadComponent: () => import('./features/credits/credits.component').then((m) => m.CreditsComponent),
   },
   {
+    path: 'abonament',
+    canActivate: [doctorGuard],
+    loadComponent: () => import('./features/credits/subscription.component').then((m) => m.SubscriptionComponent),
+  },
+  {
     path: 'admin',
     canActivate: [adminGuard],
     loadComponent: () =>

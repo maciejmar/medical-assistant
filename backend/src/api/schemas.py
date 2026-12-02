@@ -580,6 +580,55 @@ class ManualTopUpIn(BaseModel):
     note: str = Field(default="", max_length=300)
 
 
+class SubscriptionPaymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    net_pln: float
+    vat_pln: float
+    gross_pln: float
+    method: str
+    status: str
+    reference: str
+    note: str
+    payment_method: str
+    period_start: datetime | None
+    period_end: datetime | None
+    created_at: datetime
+    confirmed_at: datetime | None
+
+
+class SubscriptionPriceOut(BaseModel):
+    net_pln: float
+    vat_rate: float
+    vat_pln: float
+    gross_pln: float
+
+
+class MySubscriptionOut(BaseModel):
+    price: SubscriptionPriceOut
+    paid_until: datetime | None
+    active: bool
+    payments: list[SubscriptionPaymentOut]
+    payment: PaymentDetailsOut
+
+
+class SubscriptionCheckoutOut(BaseModel):
+    payment_id: int
+    url: str
+
+
+class UserSubscriptionStatusOut(BaseModel):
+    user_id: int
+    paid_until: datetime | None
+    active: bool
+
+
+class ManualSubscriptionIn(BaseModel):
+    note: str = Field(default="", max_length=300)
+
+
 class SuggestionSourceOut(BaseModel):
     index: int
     title: str

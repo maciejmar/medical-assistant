@@ -5,6 +5,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { BillingService, EXHAUSTED_MESSAGE, TopUp, creditsForPln, formatCredits, formatPln } from '../../core/billing.service';
 import { CreditMeterComponent } from '../../shared/credit-meter.component';
 import { CreditRingComponent } from '../../shared/credit-ring.component';
+import { PaymentsTabsComponent } from './payments-tabs.component';
 
 const STATUS_LABELS: Record<TopUp['status'], { label: string; css: string }> = {
   pending: { label: 'Oczekuje na wpłatę', css: 'bg-amber-100 text-amber-800' },
@@ -17,10 +18,11 @@ const STATUS_LABELS: Record<TopUp['status'], { label: string; css: string }> = {
 @Component({
   selector: 'app-credits',
   standalone: true,
-  imports: [DatePipe, CreditMeterComponent, CreditRingComponent],
+  imports: [DatePipe, CreditMeterComponent, CreditRingComponent, PaymentsTabsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mx-auto max-w-4xl space-y-6">
+      <app-payments-tabs />
       <div>
         <h1 class="text-2xl font-bold">Kredyty</h1>
         <p class="text-sm text-slate-500">Wykorzystanie asystenta w bieżącym okresie rozliczeniowym.</p>

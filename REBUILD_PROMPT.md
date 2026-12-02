@@ -75,6 +75,7 @@ Nowe funkcje dodawaj **nowymi tabelami**, a nie kolumnami w istniejących (brak 
 | `user_subscriptions` | user_id (PK), started_at (początek okien), monthly_limit_pln, updated_at; brak wiersza = data założenia konta i `BILLING_DEFAULT_LIMIT_PLN` |
 | `credit_topups` | user_id, amount_pln, status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`LOGOPED-<user>-<id>` = tytuł przelewu, ręczne `RECZNE-…`), note, created_at, confirmed_at, confirmed_by |
 | `payment_sessions` | topup_id (→ credit_topups), user_id (bez FK), provider (`stripe`), session_id (unique), status (`open`/`paid`/`failed`/`expired`), payment_method (blik/card/p24), amount_pln, created_at, completed_at |
+| `subscription_payments` | user_id, net_pln, vat_pln, gross_pln, method (`online`/`transfer`/`manual`), status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`ABONAMENT-<user>-<id>`, ręczne `ABONAMENT-RECZNE-…`), note, stripe_session_id (unique), payment_method, period_start, period_end (ustawiane przy potwierdzeniu), created_at, confirmed_at, confirmed_by |
 | `goldset_items` | position, title, question, reference_answer – goldset (poza bazą wiedzy RAG) |
 | `goldset_runs` | started_by, status (`running`/`done`/`failed`/`cancelled`), total, done, errors, note, settings (JSON – migawka: modele, reranker, top_k), avg_score, avg_similarity, avg_latency_ms, total_tokens, started_at, finished_at |
 | `goldset_results` | run_id, item_id, title/question (kopie), answer, sources (JSON), verdict (JSON sędziego), score 0–5, similarity, latency_ms, tokens, judge_tokens, status, error |
@@ -380,6 +381,16 @@ Konto niepowiązane z kartą → komunikat 404.
   w pasku nawigacji lekarza/admina (link do `/kredyty`, odświeżany przy każdej nawigacji i po odpowiedzi czatu),
   na stronie Kredyty i w panelu admina (`billing-admin.component.ts`: doładowania do potwierdzenia, tabela kont lekarzy
   i adminów z wykorzystaniem, oknem, edycją limitu i daty startu subskrypcji, doładowaniem ręcznym). Pacjenci – bez wskaźnika.
+- **Abonament miesięczny (`api/subscription.py`, zakładka `/abonament`):** opłata za aplikację niezależna od kredytów –
+  `SUBSCRIPTION_NET_PLN=500` netto + `SUBSCRIPTION_VAT_RATE=0.23` → 615 zł brutto. Strony `/kredyty` i `/abonament` mają
+  wspólne zakładki (`features/credits/payments-tabs.component.ts`). Płatność online (`POST /billing/subscription/checkout`,
+  Stripe Checkout z `metadata[kind]=subscription`, `product_name` „Miologopeda – abonament miesięczny…”, powrót na
+  `/abonament?payment=…` → `POST /billing/subscription/checkout/sync`) albo przelew (`POST /billing/subscription/transfer`,
+  max 1 oczekujący, e-mail do admina, anulowanie). Wspólny webhook Stripe najpierw szuka sesji w `subscription_payments`
+  (`subscription.handle_stripe_event`), potem w `payment_sessions`. Każda potwierdzona wpłata = +1 miesiąc od końca
+  ostatniego opłaconego okresu (lub od teraz, gdy wygasł; `billing.add_months`). Admin (`billing-admin.component.ts`):
+  „Abonamenty do potwierdzenia”, kolumna „Abonament do” i „+1 mies.” (wpłata `manual`). Na razie tylko informacyjnie –
+  brak opłaty nie blokuje funkcji; faktury VAT wystawiane poza aplikacją.
 - **Ollama na serwerze:** kontener `gemma4` (ollama/ollama, modele m.in. `gemma4:12b`, CPU 8 rdzeni, bez GPU – wolne
   odpowiedzi), współdzielony z botem `babetrade-hermes`, nasłuch w sieci `babetrade-hermes_default` i 127.0.0.1:11434 hosta.
   Backend widzi go po podłączeniu: `docker network connect logoped-assist_logoped_net gemma4` →
@@ -504,6 +515,9 @@ w jednym rekordzie, a szablony z zamkniętą listą ćwiczeń dostaną dokładne
   `POST /billing/checkout/sync`, `POST /payments/stripe/webhook` (bez JWT, podpis Stripe); admin: `GET /admin/billing/users`,
   `PATCH /admin/billing/users/{id}` (limit, start subskrypcji), `POST /admin/billing/users/{id}/topups` (ręczne),
   `GET /admin/billing/topups?status_filter=`, `POST /admin/billing/topups/{id}/confirm|reject`
+- `subscription`: `GET /billing/subscription`, `POST /billing/subscription/checkout`, `POST /billing/subscription/checkout/sync`,
+  `POST /billing/subscription/transfer`, `DELETE /billing/subscription/payments/{id}`; admin: `GET /admin/billing/subscriptions?status_filter=`,
+  `GET /admin/billing/subscriptions/users`, `POST /admin/billing/subscriptions/{id}/confirm|reject`, `POST /admin/billing/users/{id}/subscription`
 - `calendar`: `GET /calendar/events` (zbiorczy kalendarz lekarza), `GET|POST /patients/{id}/events` (`?start=&end=` ISO), `PUT|DELETE /patients/{id}/events/{eid}`;
   `GET|POST /portal/events`, `PUT|DELETE /portal/events/{eid}` (pacjent)
 - `plan`: `POST /patients/{id}/plan/suggest` (propozycja kroku), `GET /patients/{id}/plan`, `PUT /patients/{id}/plan/settings`, `POST /patients/{id}/plan/steps`,
@@ -542,7 +556,7 @@ jako 600); tło `body` – gradient `#c8e4dd → #1f052e`; karty dashboardu/asys
 `VLLM_BASE_URL`, `VLLM_API_KEY`, `VLLM_CHAT_MODEL` (np. Qwen/Qwen2.5-7B-Instruct), `VLLM_EMBEDDING_MODEL`
 (np. BAAI/bge-m3), `WHISPER_API_URL`, `WHISPER_API_KEY`, `WHISPER_MODEL`, `POSTGRES_USER/PASSWORD/DB` (DB_URL
 budowany w compose), `JWT_SECRET` (≥ 32 zn.), `ACCESS_TOKEN_EXPIRE_MINUTES`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
-`CORS_ORIGINS`, `RERANKER_MODEL`, `RETRIEVAL_TOP_K`, `RERANK_TOP_N`, `RERANK_MIN_SCORE`, `RERANK_FALLBACK_N`, `BILLING_CREDITS_PER_PLN`, `TEMPLATE_ANSWER_MODEL`, `TEMPLATE_MAX_TOKENS`,
+`CORS_ORIGINS`, `RERANKER_MODEL`, `RETRIEVAL_TOP_K`, `RERANK_TOP_N`, `RERANK_MIN_SCORE`, `RERANK_FALLBACK_N`, `BILLING_CREDITS_PER_PLN`, `SUBSCRIPTION_NET_PLN`, `SUBSCRIPTION_VAT_RATE`, `TEMPLATE_ANSWER_MODEL`, `TEMPLATE_MAX_TOKENS`,
 `LLM_LOG_ENABLED`, `LLM_LOG_RETENTION_DAYS`, `SMTP_HOST/PORT/USER/PASSWORD/FROM/STARTTLS/SSL`, `APP_PUBLIC_URL`,
 `KB_SOURCE_HOST_DIR`, `KB_SCAN_INTERVAL_SECONDS`, `KB_SESSION_GAP_MINUTES`, `OCR_*`, `SEED_ON_STARTUP`.
 Wzorce: `.env.example` (dev) i `deploy/logoped-assist.env.example` (serwer: `/opt/logoped-assist.env`, chmod 600).
@@ -587,6 +601,9 @@ powiązanie z planem), plan działania (CRUD, kolejność, izolacja, kontekst LL
 
 Nowe wpisy dopisuj na górze listy (data, co i dlaczego).
 
+- **2026-12-01** – Abonament miesięczny (500 zł netto + 23% VAT) jako osobna zakładka „Abonament” obok „Kredyty”:
+  płatność online (Stripe) lub przelewem, każda wpłata przedłuża dostęp o miesiąc; potwierdzanie przelewów
+  i ręczne przedłużanie w panelu admina. Wcześniej użytkownicy mogli tylko dokupować kredyty LLM.
 - **2026-11-20** – Uaktualniona „Karta badania – diagnoza ankyloglosji” (z PDF): 16 prób (nowe: palpacja wędzidełka i dna
   jamy ustnej, manualne uniesienie masy języka, pozycja spoczynkowa, budowa podniebienia; rozszerzone opisy), sekcja
   „Ostateczna decyzja” i klasyfikacja wg E. Coryllos. Karty już założone u pacjentów – „Wczytaj aktualny szablon”.
