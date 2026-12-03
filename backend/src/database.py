@@ -371,6 +371,20 @@ class SubscriptionAccount(SQLModel, table=True):
     updated_at: datetime = _ts()
 
 
+class SubscriptionPrice(SQLModel, table=True):
+    """Indywidualna kwota abonamentu lekarza (netto, PLN) ustawiona przez administratora.
+    Brak wiersza = kwota domyślna SUBSCRIPTION_NET_PLN. Osobna tabela zamiast kolumny
+    w `subscription_contracts` (create_all bez migracji). Zmiana dotyczy nowych wpłat
+    i zaległości – wpłaty już zapisane zachowują swoją kwotę."""
+
+    __tablename__ = "subscription_prices"
+
+    user_id: int = Field(sa_column=Column(Integer, ForeignKey("users.id"), primary_key=True))
+    net_pln: float
+    updated_at: datetime = _ts()
+    updated_by: int | None = Field(default=None)
+
+
 class SubscriptionPayment(SQLModel, table=True):
     """Opłata abonamentowa (miesięczna, netto + VAT) – niezależna od kredytów LLM.
     `pending` → `confirmed` (online: webhook Stripe; przelew: administrator) przedłuża dostęp

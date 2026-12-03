@@ -13,7 +13,10 @@ umowa 31. → zawsze 1. dnia miesiąca. Administrator może ustawić inny termin
 
 Wpłaty pokrywają kolejne miesiące po kolei (n-ta potwierdzona wpłata = miesiąc n), więc zaległe
 miesiące spłacane są od najstarszego. Zaległość = nieopłacone miesiące, których termin już minął,
-× aktualna cena brutto. Konto zwolnione (`exempt`) nie ma zaległości. Daty – kalendarz Polski.
+× aktualna cena brutto lekarza. Administrator może ustawić lekarzowi indywidualną kwotę netto
+(`subscription_prices`; brak = SUBSCRIPTION_NET_PLN) – dotyczy nowych wpłat i zaległości,
+wpłaty już zapisane zachowują swoją kwotę. Konto zwolnione (`exempt`) nie ma zaległości.
+Daty – kalendarz Polski.
 Na razie abonament jest informacyjny (nie blokuje funkcji aplikacji).
 """
 
@@ -31,7 +34,14 @@ from ..auth import CurrentAdmin, CurrentDoctor, SessionDep
 from ..billing import _aware as _aware_dt
 from ..billing import add_months
 from ..config import settings
-from ..database import Role, SubscriptionAccount, SubscriptionPayment, User, utcnow
+from ..database import (
+    Role,
+    SubscriptionAccount,
+    SubscriptionPayment,
+    SubscriptionPrice,
+    User,
+    utcnow,
+)
 from ..llm import _in_background
 from .schemas import (
     CheckoutSyncIn,
@@ -56,12 +66,26 @@ SCHEDULE_LENGTH = 24
 TIMEZONE = ZoneInfo("Europe/Warsaw")
 
 
-def price() -> SubscriptionPriceOut:
-    net = round(settings.subscription_net_pln, 2)
+def price(net_pln: float | None = None) -> SubscriptionPriceOut:
+    """Cena miesięczna z kwoty netto (domyślnie SUBSCRIPTION_NET_PLN)."""
+    net = round(settings.subscription_net_pln if net_pln is None else net_pln, 2)
     vat = round(net * settings.subscription_vat_rate, 2)
     return SubscriptionPriceOut(
-        net_pln=net, vat_rate=settings.subscription_vat_rate, vat_pln=vat, gross_pln=net + vat
+        net_pln=net,
+        vat_rate=settings.subscription_vat_rate,
+        vat_pln=vat,
+        gross_pln=round(net + vat, 2),
     )
+
+
+async def custom_net(session: AsyncSession, user_id: int) -> float | None:
+    row = await session.get(SubscriptionPrice, user_id)
+    return None if row is None else row.net_pln
+
+
+async def price_for(session: AsyncSession, user_id: int) -> SubscriptionPriceOut:
+    """Cena lekarza: indywidualna kwota ustawiona przez administratora albo domyślna."""
+    return price(await custom_net(session, user_id))
 
 
 def local_date(value: datetime) -> date:
@@ -123,9 +147,13 @@ class AccountState:
 
 
 def account_state(
-    account: SubscriptionAccount, paid_count: int, on: date | None = None
+    account: SubscriptionAccount,
+    paid_count: int,
+    on: date | None = None,
+    gross_pln: float | None = None,
 ) -> AccountState:
     on = on or today()
+    gross = price().gross_pln if gross_pln is None else gross_pln
     contract, first_due = account.contract_date, account.first_due_date
 
     def period(k: int) -> Period:
@@ -166,7 +194,7 @@ def account_state(
         next_unpaid=period(paid_count),
         overdue_months=overdue,
         overdue_since=due_date(contract, paid_count, first_due) if overdue else None,
-        overdue_pln=round(overdue * price().gross_pln, 2),
+        overdue_pln=round(overdue * gross, 2),
         schedule=list(reversed(schedule)),
     )
 
@@ -222,7 +250,8 @@ async def _renumber(session: AsyncSession, user: User) -> None:
 
 async def _state(session: AsyncSession, user: User) -> AccountState:
     paid = len(await _confirmed(session, user.id))  # type: ignore[arg-type]
-    return account_state(await account_for(session, user), paid)
+    gross = (await price_for(session, user.id)).gross_pln  # type: ignore[arg-type]
+    return account_state(await account_for(session, user), paid, gross_pln=gross)
 
 
 async def _confirm(
@@ -238,8 +267,8 @@ async def _confirm(
     session.add(payment)
 
 
-def _new_payment(user_id: int, method: str) -> SubscriptionPayment:
-    p = price()
+async def _new_payment(session: AsyncSession, user_id: int, method: str) -> SubscriptionPayment:
+    p = await price_for(session, user_id)
     return SubscriptionPayment(
         user_id=user_id,
         net_pln=p.net_pln,
@@ -262,7 +291,7 @@ async def _payments(session: AsyncSession, user_id: int, limit: int = 24) -> lis
 @router.get("/billing/subscription", response_model=MySubscriptionOut)
 async def my_subscription(session: SessionDep, user: CurrentDoctor) -> MySubscriptionOut:
     state = await _state(session, user)
-    p = price()
+    p = await price_for(session, user.id)  # type: ignore[arg-type]
     return MySubscriptionOut(
         price=p,
         **_state_fields(state),
@@ -333,7 +362,7 @@ async def order_transfer(session: SessionDep, user: CurrentDoctor) -> Subscripti
             status.HTTP_409_CONFLICT,
             "Masz już oczekującą opłatę abonamentu – poczekaj na jej zaksięgowanie albo ją anuluj",
         )
-    payment = _new_payment(user.id, "transfer")  # type: ignore[arg-type]
+    payment = await _new_payment(session, user.id, "transfer")  # type: ignore[arg-type]
     session.add(payment)
     await session.flush()
     payment.reference = f"ABONAMENT-{user.id}-{payment.id}"
@@ -368,7 +397,7 @@ async def cancel_payment(payment_id: int, session: SessionDep, user: CurrentDoct
 async def start_checkout(session: SessionDep, user: CurrentDoctor) -> SubscriptionCheckoutOut:
     if not payments.is_configured():
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Płatności online są wyłączone")
-    payment = _new_payment(user.id, "online")  # type: ignore[arg-type]
+    payment = await _new_payment(session, user.id, "online")  # type: ignore[arg-type]
     session.add(payment)
     await session.flush()
     payment.reference = f"ABONAMENT-{user.id}-{payment.id}"
@@ -477,13 +506,18 @@ async def _account_out(
 ) -> SubscriptionAccountOut:
     account = await account_for(session, user)
     confirmed = [p for p in history if p.status == "confirmed"]
-    state = account_state(account, len(confirmed))
+    custom = await custom_net(session, user.id)  # type: ignore[arg-type]
+    p = price(custom)
+    state = account_state(account, len(confirmed), gross_pln=p.gross_pln)
     return SubscriptionAccountOut(
         user_id=user.id,  # type: ignore[arg-type]
         email=user.email,
         full_name=user.full_name,
         is_active=user.is_active,
         note=account.note,
+        price=p,
+        custom_price=custom is not None,
+        default_net_pln=price().net_pln,
         **_state_fields(state),
         total_paid_pln=round(sum(p.gross_pln for p in confirmed if p.method != "manual"), 2),
         payments=[SubscriptionPaymentOut.model_validate(p) for p in history],
@@ -517,7 +551,7 @@ async def accounts(session: SessionDep, admin: CurrentAdmin) -> list[Subscriptio
 async def update_account(
     user_id: int, body: SubscriptionAccountPatch, session: SessionDep, admin: CurrentAdmin
 ) -> SubscriptionAccountOut:
-    """Data podpisania umowy, termin pierwszej wpłaty (null = domyślny), zwolnienie, notatka."""
+    """Data umowy, termin pierwszej wpłaty i kwota netto (null = domyślne), zwolnienie, notatka."""
     user = await _doctor(session, user_id)
     account = await account_for(session, user)
     if body.contract_date is not None:
@@ -530,10 +564,28 @@ async def update_account(
         account.note = body.note.strip()
     account.updated_at = utcnow()
     session.add(account)
+    if "net_pln" in body.model_fields_set:
+        await _set_price(session, user_id, body.net_pln, admin.id)  # type: ignore[arg-type]
     await session.flush()
     await _renumber(session, user)
     await session.commit()
     return await _account_out(session, user, await _payments(session, user_id, limit=500))
+
+
+async def _set_price(
+    session: AsyncSession, user_id: int, net_pln: float | None, admin_id: int
+) -> None:
+    """Indywidualna kwota netto; None albo kwota równa domyślnej usuwa wpis (cena domyślna)."""
+    row = await session.get(SubscriptionPrice, user_id)
+    if net_pln is None or round(net_pln, 2) == price().net_pln:
+        if row is not None:
+            await session.delete(row)
+        return
+    row = row or SubscriptionPrice(user_id=user_id, net_pln=0)
+    row.net_pln = round(net_pln, 2)
+    row.updated_at = utcnow()
+    row.updated_by = admin_id
+    session.add(row)
 
 
 async def _decide(
@@ -585,7 +637,7 @@ async def manual_payment(
 ) -> SubscriptionPayment:
     """Miesiąc abonamentu przyznany przez administratora (wpłata poza systemem, rabat)."""
     await _doctor(session, user_id)
-    payment = _new_payment(user_id, "manual")
+    payment = await _new_payment(session, user_id, "manual")
     payment.note = body.note.strip()
     session.add(payment)
     await session.flush()

@@ -76,6 +76,7 @@ Nowe funkcje dodawaj **nowymi tabelami**, a nie kolumnami w istniejących (brak 
 | `credit_topups` | user_id, amount_pln, status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`LOGOPED-<user>-<id>` = tytuł przelewu, ręczne `RECZNE-…`), note, created_at, confirmed_at, confirmed_by |
 | `payment_sessions` | topup_id (→ credit_topups), user_id (bez FK), provider (`stripe`), session_id (unique), status (`open`/`paid`/`failed`/`expired`), payment_method (blik/card/p24), amount_pln, created_at, completed_at |
 | `subscription_contracts` | user_id (PK), contract_date (data podpisania umowy – wyznacza miesiące rozliczeniowe), first_due_date (termin pierwszej wpłaty ustawiony przez admina, null = domyślny), exempt, note, updated_at; brak wiersza = późniejsza z `SUBSCRIPTION_BILLING_START` i daty założenia konta |
+| `subscription_prices` | user_id (PK), net_pln (indywidualna kwota netto lekarza ustawiona przez admina), updated_at, updated_by; brak wiersza = `SUBSCRIPTION_NET_PLN` (osobna tabela zamiast kolumny – `create_all` bez migracji) |
 | `subscription_payments` | user_id, net_pln, vat_pln, gross_pln, method (`online`/`transfer`/`manual`), status (`pending`/`confirmed`/`rejected`/`cancelled`), reference (`ABONAMENT-<user>-<id>`, ręczne `ABONAMENT-RECZNE-…`), note, stripe_session_id (unique), payment_method, period_start, period_end (dni miesiąca rozliczeniowego włącznie, północ UTC; ustawiane przy potwierdzeniu, przeliczane po zmianie daty umowy), created_at, confirmed_at, confirmed_by |
 | `feedback_access` | user_id (PK), enabled, updated_at, updated_by – zakładka „Uwagi” wyłączona lekarzowi przez admina; brak wiersza = włączona, admini zawsze mają dostęp |
 | `feedback_notes` | user_id, title, content, priority (1 drobny … 5 krytyczny), created_at, updated_at – kafelki „Uwagi i pomysły” |
@@ -399,13 +400,17 @@ Konto niepowiązane z kartą → komunikat 404.
   wpłaty (`first_due_date`) – kolejne `add_months(first_due, k)`; null przywraca domyślny. n-ta potwierdzona wpłata
   (kolejność `confirmed_at`) pokrywa miesiąc n – zaległe spłacane od najstarszego; zmiana daty umowy przelicza okresy
   zapisane przy wpłatach (`_renumber`). Zaległość (`account_state`) = nieopłacone miesiące, których termin minął,
-  × aktualna cena brutto; `exempt` – bez zaległości. Status miesiąca: paid / overdue / due (bieżący, przed terminem) /
+  × aktualna cena brutto lekarza; `exempt` – bez zaległości. **Kwota indywidualna:** admin może ustawić lekarzowi
+  inną kwotę netto (`subscription_prices`, `price_for` / `price(net)`; VAT liczony tak samo, minimum 2 zł – limit
+  Stripe dla PLN); dotyczy nowych wpłat (online, przelew, ręczne) i wyliczenia zaległości, wpłaty już zapisane
+  zachowują swoją kwotę; null albo kwota równa domyślnej usuwa wpis. Status miesiąca: paid / overdue / due (bieżący, przed terminem) /
   upcoming / exempt. API zwraca `contract_date`, `first_due_date`, `paid_through`, `current_period`, `next_unpaid`,
   `schedule` (do 24 miesięcy, od najnowszego, z kolejnym), zaległość.
   Lekarz na `/abonament`: status, data umowy, „Bieżący miesiąc rozliczeniowy” (od–do, termin), „Najbliższa wpłata
   pokryje”, baner zaległości, tabela „Miesiące rozliczeniowe”, historia opłat.
   Admin (`subscriptions-admin.component.ts`, sekcja „Abonamenty lekarzy” w `/admin`, tylko rola lekarza): przelewy do
-  potwierdzenia, podsumowanie (lekarzy, z zaległością, suma), filtr „Tylko z zaległością”, tabela: stan, data umowy
+  potwierdzenia, podsumowanie (lekarzy, z zaległością, suma), filtr „Tylko z zaległością”, tabela: stan, „Kwota / mies.”
+  (edytowalna kwota netto + brutto, „przywróć domyślną”), data umowy
   i termin 1. wpłaty (edycja, „przywróć domyślny”), bieżący miesiąc z terminem, opłacony do, zaległość, wpłacono
   (bez ręcznych), „Zwolniony”, rozwijane miesiące rozliczeniowe + historia wpłat, „+1 mies.” (wpłata `manual`).
   Na razie tylko informacyjnie – brak opłaty nie blokuje funkcji; faktury VAT wystawiane poza aplikacją.
@@ -555,7 +560,7 @@ w jednym rekordzie, a szablony z zamkniętą listą ćwiczeń dostaną dokładne
   `GET /admin/feedback/authors`, `GET /admin/feedback/access`, `PUT /admin/feedback/access/{user_id}`
 - `subscription`: `GET /billing/subscription`, `POST /billing/subscription/checkout`, `POST /billing/subscription/checkout/sync`,
   `POST /billing/subscription/transfer`, `DELETE /billing/subscription/payments/{id}`; admin: `GET /admin/billing/subscriptions?status_filter=`,
-  `GET /admin/billing/subscriptions/accounts` (lekarze + stan + historia), `PATCH /admin/billing/subscriptions/accounts/{id}` (contract_date, first_due_date – null = domyślny, exempt, note), `POST /admin/billing/subscriptions/{id}/confirm|reject`, `POST /admin/billing/users/{id}/subscription`
+  `GET /admin/billing/subscriptions/accounts` (lekarze + stan + historia), `PATCH /admin/billing/subscriptions/accounts/{id}` (contract_date, first_due_date i net_pln – null = domyślne, exempt, note; odpowiedź: price, custom_price, default_net_pln), `POST /admin/billing/subscriptions/{id}/confirm|reject`, `POST /admin/billing/users/{id}/subscription`
 - `calendar`: `GET /calendar/events` (zbiorczy kalendarz lekarza), `GET|POST /patients/{id}/events` (`?start=&end=` ISO), `PUT|DELETE /patients/{id}/events/{eid}`;
   `GET|POST /portal/events`, `PUT|DELETE /portal/events/{eid}` (pacjent)
 - `plan`: `POST /patients/{id}/plan/suggest` (propozycja kroku), `GET /patients/{id}/plan`, `PUT /patients/{id}/plan/settings`, `POST /patients/{id}/plan/steps`,
@@ -639,6 +644,9 @@ powiązanie z planem), plan działania (CRUD, kolejność, izolacja, kontekst LL
 
 Nowe wpisy dopisuj na górze listy (data, co i dlaczego).
 
+- **2026-12-03** – Indywidualna kwota abonamentu: w „Abonamentach lekarzy” kolumna „Kwota / mies.” z edytowalną
+  kwotą netto dla każdego lekarza (tabela `subscription_prices`, pole `net_pln` w PATCH konta) – różne warunki umów.
+  Nowa kwota obowiązuje dla nowych wpłat i zaległości; lekarz widzi ją na `/abonament`.
 - **2026-12-02** – Zakładka „Uwagi” (lekarze i admin, bez pacjentów): kafelki z uwagami i pomysłami na zmiany
   w aplikacji, 5 poziomów ważności (Drobny → Krytyczny, kolor od niebieskiego do czerwonego). Admin widzi kafelki
   wszystkich z filtrem po autorze i ważności – zbieranie opinii lekarzy w jednym miejscu. Admin może wyłączyć

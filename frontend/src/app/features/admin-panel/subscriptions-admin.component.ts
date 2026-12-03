@@ -18,7 +18,8 @@ const METHOD_LABELS: Record<SubscriptionPayment['method'], string> = {
 
 /**
  * Abonamenty lekarzy: przelewy do potwierdzenia, lista lekarzy ze stanem (opłacony do, zaległość,
- * suma wpłat), początkiem naliczania i zwolnieniem z opłat oraz historią wpłat każdego lekarza.
+ * suma wpłat), początkiem naliczania, indywidualną kwotą abonamentu i zwolnieniem z opłat
+ * oraz historią wpłat każdego lekarza.
  */
 @Component({
   selector: 'app-subscriptions-admin',
@@ -68,11 +69,12 @@ const METHOD_LABELS: Record<SubscriptionPayment['method'], string> = {
         <p class="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{{ e }}</p>
       }
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[64rem] text-sm">
+        <table class="w-full min-w-[72rem] text-sm">
           <thead>
             <tr class="text-left text-xs uppercase text-slate-500">
               <th class="pb-2">Lekarz</th>
               <th class="pb-2">Stan</th>
+              <th class="pb-2">Kwota / mies.</th>
               <th class="pb-2">Umowa / termin 1. wpłaty</th>
               <th class="pb-2">Bieżący miesiąc</th>
               <th class="pb-2">Opłacony do</th>
@@ -90,6 +92,31 @@ const METHOD_LABELS: Record<SubscriptionPayment['method'], string> = {
                   <span class="block text-xs text-slate-500">{{ a.email }}{{ a.is_active ? '' : ' · zablokowany' }}</span>
                 </td>
                 <td class="py-2 pr-3"><span class="badge" [class]="state(a).css">{{ state(a).label }}</span></td>
+                <td class="py-2 pr-3">
+                  <label class="flex items-center gap-1 text-[11px] text-slate-500">
+                    <input
+                      type="number"
+                      min="2"
+                      step="0.01"
+                      class="field !w-24 !py-1 !text-xs tabular-nums"
+                      [class.!border-brand-500]="a.custom_price"
+                      [value]="a.price.net_pln"
+                      [disabled]="busy()"
+                      (change)="savePrice(a, $any($event.target).value)"
+                      (keydown.enter)="$any($event.target).blur()"
+                      [attr.aria-label]="'Kwota abonamentu netto ' + a.email"
+                    />
+                    zł netto
+                  </label>
+                  <span class="block text-[11px] text-slate-500">{{ pln(a.price.gross_pln) }} brutto</span>
+                  @if (a.custom_price) {
+                    <button type="button" class="text-[11px] text-brand-700 hover:underline" [disabled]="busy()" (click)="savePrice(a, '')">
+                      przywróć domyślną ({{ pln(a.default_net_pln) }})
+                    </button>
+                  } @else {
+                    <span class="block text-[11px] text-slate-400">domyślna</span>
+                  }
+                </td>
                 <td class="py-2 pr-3">
                   <label class="flex items-center gap-1 text-[11px] text-slate-500">umowa
                     <input type="date" class="field !w-36 !py-1 !text-xs" [value]="a.contract_date" [disabled]="busy()" (change)="saveContract(a, $any($event.target).value)" [attr.aria-label]="'Data umowy ' + a.email" />
@@ -134,7 +161,7 @@ const METHOD_LABELS: Record<SubscriptionPayment['method'], string> = {
               </tr>
               @if (expanded() === a.user_id) {
                 <tr class="bg-slate-50/70">
-                  <td colspan="9" class="px-3 py-3">
+                  <td colspan="10" class="px-3 py-3">
                     <p class="mb-1 text-xs font-semibold uppercase text-slate-500">Miesiące rozliczeniowe</p>
                     <ul class="mb-3 flex flex-wrap gap-2 text-xs">
                       @for (p of a.schedule; track p.index) {
@@ -177,7 +204,7 @@ const METHOD_LABELS: Record<SubscriptionPayment['method'], string> = {
                 </tr>
               }
             } @empty {
-              <tr><td colspan="9" class="py-3 text-sm text-slate-500">{{ onlyOverdue() ? 'Nikt nie ma zaległości.' : 'Brak kont lekarzy.' }}</td></tr>
+              <tr><td colspan="10" class="py-3 text-sm text-slate-500">{{ onlyOverdue() ? 'Nikt nie ma zaległości.' : 'Brak kont lekarzy.' }}</td></tr>
             }
           </tbody>
         </table>
@@ -254,6 +281,24 @@ export class SubscriptionsAdminComponent implements OnInit {
   /** Pusta wartość = termin domyślny (dzień po zakończeniu miesiąca rozliczeniowego). */
   protected saveFirstDue(a: SubscriptionAccount, value: string): void {
     this.run(this.api.updateSubscriptionAccount(a.user_id, { first_due_date: value || null }));
+  }
+
+  /** Indywidualna kwota netto; pusta wartość = kwota domyślna. Dotyczy nowych wpłat i zaległości. */
+  protected savePrice(a: SubscriptionAccount, value: string): void {
+    const raw = String(value ?? '').replace(',', '.').trim();
+    if (!raw) {
+      this.run(this.api.updateSubscriptionAccount(a.user_id, { net_pln: null }));
+      return;
+    }
+    const net = Math.round(Number(raw) * 100) / 100;
+    if (!Number.isFinite(net) || net < 2) {
+      this.error.set('Kwota abonamentu musi wynosić co najmniej 2 zł netto.');
+      this.load();
+      return;
+    }
+    if (net !== a.price.net_pln) {
+      this.run(this.api.updateSubscriptionAccount(a.user_id, { net_pln: net }));
+    }
   }
 
   protected toggleExempt(a: SubscriptionAccount, exempt: boolean): void {

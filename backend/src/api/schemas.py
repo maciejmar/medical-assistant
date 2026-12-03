@@ -647,6 +647,9 @@ class SubscriptionAccountOut(SubscriptionStateOut):
     full_name: str
     is_active: bool
     note: str
+    price: SubscriptionPriceOut
+    custom_price: bool = False  # indywidualna kwota (inna niż SUBSCRIPTION_NET_PLN)
+    default_net_pln: float
     total_paid_pln: float
     payments: list[SubscriptionPaymentOut]
 
@@ -656,6 +659,8 @@ class SubscriptionAccountPatch(BaseModel):
     first_due_date: date | None = None  # jawne null = przywróć termin domyślny
     exempt: bool | None = None
     note: str | None = Field(default=None, max_length=300)
+    # Kwota netto lekarza; jawne null = przywróć domyślną. Minimum Stripe dla PLN to 2 zł.
+    net_pln: float | None = Field(default=None, ge=2, le=100000)
 
 
 class ManualSubscriptionIn(BaseModel):

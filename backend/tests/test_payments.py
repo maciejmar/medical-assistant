@@ -289,3 +289,46 @@ async def test_subscription_arrears_are_paid_oldest_month_first(client, make_hea
     body = (await client.patch(url, json={"exempt": True}, headers=admin)).json()
     assert body["overdue_months"] == 0 and len(body["payments"]) == 2
     assert body["total_paid_pln"] == 615.0, "przedłużenie ręczne to nie wpłata"
+
+
+async def test_admin_sets_individual_subscription_amount(client, stripe, make_headers):
+    from datetime import timedelta
+
+    from src.api.subscription import today
+    from src.billing import add_months
+
+    doctor = await _doctor(client)
+    admin = await make_headers("admin@example.com", Role.ADMIN)
+    me = (await client.get("/api/auth/me", headers=doctor)).json()
+    url = f"/api/admin/billing/subscriptions/accounts/{me['id']}"
+    contract = add_months(today(), -2) - timedelta(days=5)
+    await client.patch(url, json={"contract_date": contract.isoformat()}, headers=admin)
+    old = (await client.post("/api/billing/subscription/transfer", headers=doctor)).json()
+
+    body = (await client.patch(url, json={"net_pln": 300}, headers=admin)).json()
+    assert body["custom_price"] is True and body["default_net_pln"] == 500.0
+    assert body["price"] == {
+        "net_pln": 300.0,
+        "vat_rate": 0.23,
+        "vat_pln": 69.0,
+        "gross_pln": 369.0,
+    }
+    assert body["overdue_months"] == 2 and body["overdue_pln"] == 738.0, "zaległość wg nowej kwoty"
+    assert body["payments"][0]["gross_pln"] == 615.0, "zamówiona wcześniej wpłata bez zmian"
+
+    sub = (await client.get("/api/billing/subscription", headers=doctor)).json()
+    assert sub["price"]["gross_pln"] == 369.0 and sub["payment"]["amounts"] == [369.0]
+    await client.post("/api/billing/subscription/checkout", headers=doctor)
+    assert stripe["requests"][-1][2]["line_items[0][price_data][unit_amount]"] == "36900"
+    await client.delete(f"/api/billing/subscription/payments/{old['id']}", headers=doctor)
+    ordered = (await client.post("/api/billing/subscription/transfer", headers=doctor)).json()
+    assert ordered["net_pln"] == 300.0 and ordered["gross_pln"] == 369.0
+
+    bad = await client.patch(url, json={"net_pln": 1}, headers=admin)
+    assert bad.status_code == 422, "poniżej minimum Stripe"
+    other = await client.get("/api/admin/billing/subscriptions/accounts", headers=admin)
+    assert other.json()[0]["price"]["net_pln"] == 300.0
+    body = (await client.patch(url, json={"net_pln": None}, headers=admin)).json()
+    assert body["custom_price"] is False and body["price"]["gross_pln"] == 615.0
+    body = (await client.patch(url, json={"net_pln": 500}, headers=admin)).json()
+    assert body["custom_price"] is False, "kwota równa domyślnej = brak indywidualnej"

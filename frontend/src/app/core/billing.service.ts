@@ -92,8 +92,15 @@ export interface SubscriptionState {
   schedule: SubscriptionPeriod[];
 }
 
+export interface SubscriptionPrice {
+  net_pln: number;
+  vat_rate: number;
+  vat_pln: number;
+  gross_pln: number;
+}
+
 export interface MySubscription extends SubscriptionState {
-  price: { net_pln: number; vat_rate: number; vat_pln: number; gross_pln: number };
+  price: SubscriptionPrice;
   payments: SubscriptionPayment[];
   payment: PaymentDetails;
 }
@@ -105,6 +112,11 @@ export interface SubscriptionAccount extends SubscriptionState {
   full_name: string;
   is_active: boolean;
   note: string;
+  /** Miesięczna kwota lekarza (indywidualna albo domyślna). */
+  price: SubscriptionPrice;
+  /** true = administrator ustawił indywidualną kwotę netto. */
+  custom_price: boolean;
+  default_net_pln: number;
   total_paid_pln: number;
   payments: SubscriptionPayment[];
 }
@@ -242,7 +254,7 @@ export class BillingService {
 
   updateSubscriptionAccount(
     userId: number,
-    patch: { contract_date?: string; first_due_date?: string | null; exempt?: boolean; note?: string },
+    patch: { contract_date?: string; first_due_date?: string | null; exempt?: boolean; note?: string; net_pln?: number | null },
   ): Observable<SubscriptionAccount> {
     return this.http.patch<SubscriptionAccount>(`/api/admin/billing/subscriptions/accounts/${userId}`, patch);
   }
