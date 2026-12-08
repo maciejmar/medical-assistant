@@ -1,4 +1,6 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { APP_INFO } from '../core/app-info';
 
 /**
  * Stopka całej aplikacji (stała, 48 px – na tej wysokości opiera się położenie grafiki tła
@@ -8,6 +10,7 @@ import { ChangeDetectionStrategy, Component } from '@angular/core';
 @Component({
   selector: 'app-footer',
   standalone: true,
+  imports: [RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <footer class="fixed inset-x-0 bottom-0 z-10 flex h-12 items-center justify-between gap-3 bg-[#02121c] px-4 text-xs text-slate-300">
@@ -16,11 +19,15 @@ import { ChangeDetectionStrategy, Component } from '@angular/core';
           <img src="assets/images/webabylogo-mark.png" alt="Webaby" width="25" height="36" class="h-9 w-auto max-w-none shrink-0 object-contain invert" />
         </a>
         <p class="truncate">
-          © {{ year }} Webaby<span class="hidden sm:inline">. Wszelkie prawa zastrzeżone.</span>
+          © {{ year }} {{ app.companyName }}<span class="hidden sm:inline">. Wszelkie prawa zastrzeżone.</span>
         </p>
       </div>
 
       <div class="flex shrink-0 items-center gap-4">
+        <a routerLink="/polityka-prywatnosci" class="font-medium text-slate-200 transition hover:text-white">
+          <span class="hidden sm:inline">Polityka prywatności</span>
+          <span class="sm:hidden">Prywatność</span>
+        </a>
         <a href="https://webaby.io" target="_blank" rel="noopener noreferrer" class="hidden font-medium text-slate-200 transition hover:text-white md:inline">webaby.io</a>
         <a href="mailto:contact@webaby.io" class="font-medium text-slate-200 transition hover:text-white">
           <span class="hidden sm:inline">contact&#64;webaby.io</span>
@@ -55,5 +62,6 @@ import { ChangeDetectionStrategy, Component } from '@angular/core';
   `,
 })
 export class FooterComponent {
+  protected readonly app = APP_INFO;
   protected readonly year = new Date().getFullYear();
 }

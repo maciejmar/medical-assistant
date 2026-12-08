@@ -582,7 +582,8 @@ w jednym rekordzie, a szablony z zamkniętą listą ćwiczeń dostaną dokładne
 
 `core/` (serwisy: auth, admin, patients, chat, portal, audio-recording, speech, interview, plan, calendar, billing, feedback; guardy: `doctorGuard` = lekarz lub admin,
 `adminGuard`, `patientGuard`, `guestGuard`; interceptor JWT z wylogowaniem przy 401),
-`features/` (auth, dashboard, patient-info + patient-care + patient-interview + patient-plan, chat, admin-panel + llm-logs + knowledge-base +
+`core/app-info.ts` (`APP_INFO`: nazwa aplikacji, dane firmy, kontakt, data polityki prywatności – jedyne miejsce zmiany marki),
+`features/` (legal – polityka prywatności `/polityka-prywatnosci` bez guarda, link w stopce; auth, dashboard, patient-info + patient-care + patient-interview + patient-plan, chat, admin-panel + llm-logs + knowledge-base +
 import-progress + interview-template, patient-portal), `shared/` (modele, navbar, utils). Trasy ładowane leniwie; `homeRoute()`:
 admin → `/admin`, pacjent → `/patient`, lekarz → `/dashboard`. Logo: `assets/images/logopedic-logo-384.png` (zmniejszona, docięta do koła kopia `logopedic-logo.png`, białe tło),
 Ikony: `shared/icon.component.ts` (`<app-icon name="…" [size]>`) – ścieżki SVG z Bootstrap Icons 1.11.3
@@ -644,6 +645,11 @@ powiązanie z planem), plan działania (CRUD, kolejność, izolacja, kontekst LL
 
 Nowe wpisy dopisuj na górze listy (data, co i dlaczego).
 
+- **2026-12-08** – Strona „Polityka prywatności” (`/polityka-prywatnosci`, publiczna, `features/legal/privacy-policy.component.ts`)
+  z linkiem w stopce: standardowy tekst RODO (Webaby jako administrator danych kont, podmiot przetwarzający dane
+  pacjentów, anonimizacja dla LLM, odbiorcy, prawa, cookies). Nazwa aplikacji i dane firmy w jednym miejscu –
+  `core/app-info.ts` (`APP_INFO.appName` = „Miologopeda”, używane też w navbarze i logowaniu), żeby zmiana marki
+  nie wymagała edycji tekstów.
 - **2026-12-03** – Indywidualna kwota abonamentu: w „Abonamentach lekarzy” kolumna „Kwota / mies.” z edytowalną
   kwotą netto dla każdego lekarza (tabela `subscription_prices`, pole `net_pln` w PATCH konta) – różne warunki umów.
   Nowa kwota obowiązuje dla nowych wpłat i zaległości; lekarz widzi ją na `/abonament`.

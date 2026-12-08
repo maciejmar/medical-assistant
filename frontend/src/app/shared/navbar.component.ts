@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive } from '@angular/router';
 import { filter } from 'rxjs';
+import { APP_INFO } from '../core/app-info';
 import { AuthService } from '../core/auth.service';
 import { BillingService, formatCredits } from '../core/billing.service';
 import { FeedbackService } from '../core/feedback.service';
@@ -15,10 +16,10 @@ import { CreditRingComponent } from './credit-ring.component';
   template: `
     <header class="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div class="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
-        <a [routerLink]="auth.homeRoute()" class="flex items-center gap-3 text-brand-700" aria-label="Miologopeda – strona główna">
+        <a [routerLink]="auth.homeRoute()" class="flex items-center gap-3 text-brand-700" [attr.aria-label]="appName + ' – strona główna'">
           <img src="assets/images/logopedic-logo-384.png" alt="" width="120" height="120" class="h-[120px] w-[120px] rounded-full bg-white object-cover ring-1 ring-slate-200" />
           <span class="flex flex-col leading-tight">
-            <span class="text-2xl font-bold">Miologopeda</span>
+            <span class="text-2xl font-bold">{{ appName }}</span>
             <span class="text-sm font-medium tracking-wide text-brand-600">AI-Agent</span>
           </span>
         </a>
@@ -77,6 +78,7 @@ import { CreditRingComponent } from './credit-ring.component';
 })
 export class NavbarComponent {
   protected readonly auth = inject(AuthService);
+  protected readonly appName = APP_INFO.appName;
   protected readonly billing = inject(BillingService);
   protected readonly feedback = inject(FeedbackService);
   protected readonly open = signal(false);

@@ -16,6 +16,12 @@ export const routes: Routes = [
       import('./features/auth/register.component').then((m) => m.RegisterComponent),
   },
   {
+    // Publiczna – dostępna także bez logowania (link w stopce).
+    path: 'polityka-prywatnosci',
+    loadComponent: () =>
+      import('./features/legal/privacy-policy.component').then((m) => m.PrivacyPolicyComponent),
+  },
+  {
     path: 'dashboard',
     canActivate: [doctorGuard],
     loadComponent: () =>
